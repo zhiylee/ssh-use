@@ -65,15 +65,17 @@ docker compose ps
 docker compose logs --tail=100 ssh-use
 ```
 
-将 `deploy/state/server/admin/` 完整复制到管理设备，将 `agent/` 完整复制到执行设备。在对应设备安装与服务端对应版本的 CLI 后配置：
+将 `deploy/state/server/admin/` 完整复制到管理设备的 `~/.config/ssh-use/admin/`，将 `agent/` 完整复制到执行设备。在对应设备安装与服务端对应版本的 CLI 后：
 
 ```bash
-export SSH_USE_CLIENT_CONFIG=/path/admin/client.yaml
-ssh-use hosts list
+# 管理设备：自动选择 admin/client.yaml
 ssh-use tui
+
+# 执行设备：选择 agent 配置，或将其配置为默认 client.yaml
+SSH_USE_CLIENT_CONFIG=/path/agent/client.yaml ssh-use hosts list
 ```
 
-`hosts list` 同时验证网络、TLS 信任和 token 认证；登记目标主机后，可运行 `ssh-use exec prod -- uptime` 验证 SSH 连通性。Agent 使用自己的客户端配置目录。
+`hosts list` 同时验证网络、TLS 信任和 token 认证；登记目标主机后，可运行 `ssh-use exec prod -- uptime` 验证 SSH 连通性。Agent 使用自己的客户端配置目录。普通 CLI 和 TUI 可分别使用 agent / admin 凭据；显式设置远程连接环境变量时，TUI 尊重该选择。
 
 ## 独立设备凭据
 

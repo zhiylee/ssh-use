@@ -88,12 +88,19 @@ ssh-use server --listen 0.0.0.0:7443 \
 
 ### 2. 连接客户端
 
-通过你信任的传输方式，将生成的 `admin/` 目录完整复制到管理设备，然后指定：
+通过你信任的传输方式，将生成的 `admin/` 目录完整复制到管理设备的 `~/.config/ssh-use/admin/`，即可直接打开控制台：
 
 ```bash
-export SSH_USE_CLIENT_CONFIG="$HOME/.config/ssh-use/admin/client.yaml"
-ssh-use hosts list
 ssh-use tui
+```
+
+TUI 自动使用配置目录下的 `admin/client.yaml`；普通 CLI 继续使用默认 `client.yaml`，可配置为 agent 身份。没有管理员配置时，TUI 沿用默认配置或本地模式。配置目录遵循 `XDG_CONFIG_HOME` 和 `SSH_USE_CONFIG_PATH`。
+
+显式设置 `SSH_USE_CLIENT_CONFIG`、`SSH_USE_SERVER`、`SSH_USE_CA_FILE` 或 `SSH_USE_TOKEN_FILE` 时，TUI 保留该选择，不自动切换身份。凭据放在其他目录时也可指定：
+
+```bash
+SSH_USE_CLIENT_CONFIG=/path/admin/client.yaml ssh-use tui
+SSH_USE_CLIENT_CONFIG=/path/admin/client.yaml ssh-use hosts list
 ```
 
 `client.yaml` 的格式：

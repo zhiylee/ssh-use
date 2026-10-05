@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +16,40 @@ import (
 	"github.com/zhiylee/ssh-use/internal/config"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
+	"github.com/zhiylee/ssh-use/internal/remote"
 )
+
+func TestRunSelectsAdminBeforeConnectingAndRestoresDefault(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	for _, env := range []string{"SSH_USE_CONFIG_PATH", "SSH_USE_CLIENT_CONFIG", "SSH_USE_SERVER", "SSH_USE_CA_FILE", "SSH_USE_TOKEN_FILE"} {
+		t.Setenv(env, "")
+	}
+	dir := filepath.Join(base, "ssh-use", "admin")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client.yaml"), []byte("endpoint: gateway.test:10447\ntoken_file: token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := ensureDaemonFn
+	t.Cleanup(func() { ensureDaemonFn = original })
+	called := false
+	ensureDaemonFn = func(context.Context) error {
+		called = true
+		cfg, err := remote.LoadClient()
+		if err != nil || cfg.TokenFile != filepath.Join(dir, "token") {
+			t.Fatalf("connection did not use admin: %#v %v", cfg, err)
+		}
+		return errors.New("stop before starting the terminal")
+	}
+	if code := Run(nil); code != 1 || !called {
+		t.Fatalf("code=%d connected=%v", code, called)
+	}
+	if os.Getenv("SSH_USE_CLIENT_CONFIG") != "" {
+		t.Fatal("console configuration leaked after exit")
+	}
+}
 
 func TestApplySnapshotAndVisibleCommands(t *testing.T) {
 	a := newTestApp()

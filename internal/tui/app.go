@@ -23,6 +23,7 @@ import (
 	"github.com/zhiylee/ssh-use/internal/config"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
+	"github.com/zhiylee/ssh-use/internal/remote"
 )
 
 var (
@@ -125,8 +126,13 @@ func Run(args []string) int {
 			return 2
 		}
 	}
+	restoreClient, err := remote.UseTUIClientConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	defer restoreClient()
 	cfg := config.Default()
-	var err error
 	if !client.IsRemote() {
 		cfg, err = config.Load()
 	}

@@ -45,11 +45,13 @@ export SSH_USE_CLIENT_CONFIG=/path/to/agent/client.yaml
 ssh-use hosts list --json
 ```
 
-不要把 token 内容写入提示词或 Skill。管理员配置由人使用，在独立终端连接同一 gateway：
+不要把 token 内容写入提示词或 Skill。管理员配置由人使用，将其完整放在 `~/.config/ssh-use/admin/`，在另一个未显式指定执行身份的终端连接同一 gateway：
 
 ```bash
-SSH_USE_CLIENT_CONFIG=/path/to/admin/client.yaml ssh-use tui
+ssh-use tui
 ```
+
+TUI 自动选择 `admin/client.yaml`，普通 CLI 的默认执行身份不变。显式指定 `SSH_USE_CLIENT_CONFIG` 等远程连接环境变量时保留该选择；自定义管理员配置目录仍可用 `SSH_USE_CLIENT_CONFIG=/path/to/admin/client.yaml ssh-use tui`。
 
 本地模式不配置 gateway，CLI 自动启动 daemon；操作者预先准备主机别名、专用 SSH 密钥和核实过的 known_hosts。部署和配置详见 [README](../README.md)。Skill 不替操作者登记密钥或调整策略。
 

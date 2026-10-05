@@ -10,7 +10,16 @@ import (
 	"github.com/zhiylee/ssh-use/internal/protocol"
 )
 
+func isolateClientConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("SSH_USE_CONFIG_PATH", t.TempDir()+"/config.yaml")
+	for _, env := range []string{"SSH_USE_CLIENT_CONFIG", "SSH_USE_SERVER", "SSH_USE_CA_FILE", "SSH_USE_TOKEN_FILE"} {
+		t.Setenv(env, "")
+	}
+}
+
 func TestConnectUsesDialer(t *testing.T) {
+	isolateClientConfig(t)
 	origDial := dialUnix
 	origStart := startDaemonFn
 	t.Cleanup(func() { dialUnix = origDial; startDaemonFn = origStart })
@@ -32,6 +41,7 @@ func TestConnectUsesDialer(t *testing.T) {
 }
 
 func TestEnsureDaemonStartsWhenMissing(t *testing.T) {
+	isolateClientConfig(t)
 	origDial := dialUnix
 	origStart := startDaemonFn
 	t.Cleanup(func() { dialUnix = origDial; startDaemonFn = origStart })
@@ -59,6 +69,7 @@ func TestEnsureDaemonStartsWhenMissing(t *testing.T) {
 }
 
 func TestRequestRoundTrip(t *testing.T) {
+	isolateClientConfig(t)
 	origDial := dialUnix
 	origStart := startDaemonFn
 	t.Cleanup(func() { dialUnix = origDial; startDaemonFn = origStart })
@@ -87,6 +98,7 @@ func TestRequestRoundTrip(t *testing.T) {
 }
 
 func TestEnsureDaemonStartError(t *testing.T) {
+	isolateClientConfig(t)
 	origDial := dialUnix
 	origStart := startDaemonFn
 	t.Cleanup(func() { dialUnix = origDial; startDaemonFn = origStart })
@@ -98,6 +110,7 @@ func TestEnsureDaemonStartError(t *testing.T) {
 }
 
 func TestRequestErrorResponse(t *testing.T) {
+	isolateClientConfig(t)
 	origDial := dialUnix
 	origStart := startDaemonFn
 	t.Cleanup(func() { dialUnix = origDial; startDaemonFn = origStart })
@@ -121,8 +134,7 @@ func TestRequestErrorResponse(t *testing.T) {
 }
 
 func TestRemoteNeverStartsLocalDaemon(t *testing.T) {
-	t.Setenv("SSH_USE_CLIENT_CONFIG", "")
-	t.Setenv("SSH_USE_CONFIG_PATH", t.TempDir()+"/config.yaml")
+	isolateClientConfig(t)
 	t.Setenv("SSH_USE_SERVER", "127.0.0.1:1")
 	t.Setenv("SSH_USE_TOKEN_FILE", t.TempDir()+"/missing-token")
 	old := startDaemonFn

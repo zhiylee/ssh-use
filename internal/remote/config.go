@@ -52,6 +52,36 @@ func ReadYAML(file string, dst any) error {
 	return nil
 }
 
+// UseTUIClientConfig selects the administrator bundle for the human console when
+// no remote configuration was explicitly selected. The caller restores the
+// environment after the console exits; other commands keep their default role.
+func UseTUIClientConfig() (func(), error) {
+	unchanged := func() {}
+	for _, env := range []string{"SSH_USE_CLIENT_CONFIG", "SSH_USE_SERVER", "SSH_USE_CA_FILE", "SSH_USE_TOKEN_FILE"} {
+		if os.Getenv(env) != "" {
+			return unchanged, nil
+		}
+	}
+	file := paths.ExpandHome(filepath.Join(filepath.Dir(paths.ConfigPath()), "admin", "client.yaml"))
+	if _, err := os.Stat(file); err != nil {
+		if os.IsNotExist(err) {
+			return unchanged, nil
+		}
+		return unchanged, fmt.Errorf("locate administrator client configuration: %w", err)
+	}
+	previous, existed := os.LookupEnv("SSH_USE_CLIENT_CONFIG")
+	if err := os.Setenv("SSH_USE_CLIENT_CONFIG", file); err != nil {
+		return unchanged, err
+	}
+	return func() {
+		if existed {
+			_ = os.Setenv("SSH_USE_CLIENT_CONFIG", previous)
+		} else {
+			_ = os.Unsetenv("SSH_USE_CLIENT_CONFIG")
+		}
+	}, nil
+}
+
 func LoadClient() (ClientConfig, error) {
 	var cfg ClientConfig
 	file := os.Getenv("SSH_USE_CLIENT_CONFIG")
