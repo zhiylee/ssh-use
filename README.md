@@ -1,6 +1,6 @@
 # ssh-use
 
-面向 AI Agent 的 SSH 命令执行和文件传输工具，提供连接复用、策略检查、TUI 人工审批和审计。支持本地 daemon，以及多台设备共用的远程服务端。
+面向 AI Agent 的 SSH 命令执行和文件传输工具，提供连接复用、策略检查、TUI 人工审批和审计。支持同时连接本地和多个远程 server，使用同一套协议、任务服务和审批流程。
 
 ```bash
 go install github.com/zhiylee/ssh-use/cmd/ssh-use@latest
@@ -50,7 +50,10 @@ docker compose logs --tail=100 ssh-use
 ## 服务端模式
 
 ```text
-CLI / TUI / AI Agent ── gRPC / Protobuf / TLS 1.3 ── ssh-use server ── SSH / SFTP ── 目标服务器
+                    ┌─ 本地 server（Unix socket + TLS）
+CLI / TUI / Agent ──┼─ office server（TCP + TLS）        ── SSH / SFTP ── 目标服务器
+                    └─ cloud server（TCP + TLS）
+                     同一套 gRPC / Protobuf Gateway API
 ```
 
 服务器清单、策略、SSH 私钥、known_hosts、连接池和审计数据库都在服务端。客户端只需要服务端地址、CA 证书和访问 token。文件以数据块流式中转，不在服务端落地完整文件；本地文件路径始终属于发起 `cp` 的客户端。
@@ -86,24 +89,45 @@ ssh-use server --listen 0.0.0.0:7443 \
 
 服务端默认配置仍为 `~/.config/ssh-use/config.yaml`，审计库为 `~/.local/share/ssh-use/ssh-use.db`。可用 `SSH_USE_CONFIG_PATH` 和 `SSH_USE_DATA_DIR` 指定独立目录。同一数据目录只能启动一个 daemon 或 server。建议用专用系统账户运行，进程由 systemd 等服务管理器托管；SIGINT/SIGTERM 会关闭监听并取消当前任务。
 
-### 2. 连接客户端
+### 2. 注册和同时连接多个 server
 
-通过你信任的传输方式，将生成的 `admin/` 目录完整复制到管理设备的 `~/.config/ssh-use/admin/`，即可直接打开控制台：
+将服务端生成的客户端凭据目录通过可信方式复制到设备，再显式注册：
 
 ```bash
+ssh-use servers add office \
+  --agent /path/office/agent/client.yaml \
+  --admin /path/office/admin/client.yaml
+ssh-use servers add cloud \
+  --agent /path/cloud/agent/client.yaml \
+  --admin /path/cloud/admin/client.yaml
+ssh-use servers list
 ssh-use tui
 ```
 
-TUI 自动使用配置目录下的 `admin/client.yaml`；普通 CLI 继续使用默认 `client.yaml`，可配置为 agent 身份。没有管理员配置时，TUI 沿用默认配置或本地模式。配置目录遵循 `XDG_CONFIG_HOME` 和 `SSH_USE_CONFIG_PATH`。
+没有注册清单时，默认提供一个自动管理的 `local` server。首次使用生成独立的 admin/agent 凭据并自动启动；注册远程 server 会保留该条目。需要移除某个连接时使用 `ssh-use servers remove <name>`；不会停止服务端或删除其数据。至少保留一个连接，最多配置一个自动管理的本地实例。
 
-显式设置 `SSH_USE_CLIENT_CONFIG`、`SSH_USE_SERVER`、`SSH_USE_CA_FILE` 或 `SSH_USE_TOKEN_FILE` 时，TUI 保留该选择，不自动切换身份。凭据放在其他目录时也可指定：
+清单默认位于 `~/.config/ssh-use/servers.yaml`，遵循 `XDG_CONFIG_HOME` 和 `SSH_USE_CONFIG_PATH` 的同级目录；可用 `SSH_USE_SERVERS_CONFIG` 指定独立清单。格式如下：
 
-```bash
-SSH_USE_CLIENT_CONFIG=/path/admin/client.yaml ssh-use tui
-SSH_USE_CLIENT_CONFIG=/path/admin/client.yaml ssh-use hosts list
+```yaml
+servers:
+  local:
+    local: true
+  office:
+    agent: ./office/agent/client.yaml
+    admin: ./office/admin/client.yaml
+  cloud:
+    agent: ./cloud/agent/client.yaml
+    admin: ./cloud/admin/client.yaml
+
+tui:
+  theme: dark                 # dark / light / mono
+  focus_pending: true
+  bell_on_pending: false
 ```
 
-`client.yaml` 的格式：
+YAML 中的凭据路径相对于清单目录；`servers add` 将输入路径保存为绝对路径。每端可以只配置一种角色，缺失的角色会明确报错，不会借用另一角色或切换到其他 server。执行、传输、主机查询和任务查询使用 agent 凭据；主机写操作和 TUI 使用 admin 凭据。主题、聚焦和提示音只属于客户端，放在此清单中；执行端的 `config.yaml` 只保存主机、策略、审批和审计配置。
+
+每份便携凭据包内的 `client.yaml` 格式为：
 
 ```yaml
 endpoint: ssh-gateway.example.com:7443
@@ -111,22 +135,30 @@ ca_file: ca.pem
 token_file: token
 ```
 
-相对路径以该 YAML 文件所在目录为基准，因此整个配置目录可以直接复制。也可以将配置放到默认位置 `~/.config/ssh-use/client.yaml`（遵循 XDG_CONFIG_HOME；如果指定了 SSH_USE_CONFIG_PATH，则使用其同级目录）。
-
-环境变量 `SSH_USE_SERVER`、`SSH_USE_CA_FILE`、`SSH_USE_TOKEN_FILE` 可覆盖各字段；通过环境变量提供的相对文件路径以当前工作目录为基准。系统信任的 TLS 证书可省略 `ca_file`。没有禁用证书校验的开关。
-
-为 AI Agent 指定 `agent/client.yaml`，不要提供管理员 token：
+证书和 token 的相对路径以该文件所在目录为基准。系统信任的 TLS 证书可省略 `ca_file`；没有禁用证书校验的开关。本地凭据由程序管理，连接地址为 `unix:///absolute/path/ssh-use.sock`，同样使用 TLS 和角色认证。
 
 ```bash
-SSH_USE_CLIENT_CONFIG=/path/agent/client.yaml ssh-use exec prod -- uptime
+ssh-use hosts list --json               # 聚合各端，单端失败仍返回其他端结果
+ssh-use exec --server office prod -- uptime
+ssh-use cp --server cloud --atomic ./app.tar.gz prod:/srv/app.tar.gz
+ssh-use jobs list
+ssh-use jobs get --server office <任务ID>
 ```
+
+省略 `--server` 时，单一连接直接使用；多个连接会查询清单，只有目标唯一且所有发现请求成功时才路由。主机或任务同名、任何一端离线导致无法确认唯一性，都会要求指定 server。新增主机在多连接下必须指定 `--server`。断线重试和任务查询应固定原 server 和身份，绝不会自动回退到本地。
+
+`hosts list --json` 和 `jobs list` 返回数组，每项包含 `server`、`result` 和可选 `error`；单端查询也使用相同结构。`hosts get --json`、主机写操作的 JSON 和 `jobs get` 返回单个 `{server, result}` 对象，任务记录在 `result.record`。发生部分失败时保留成功数据，并以非零状态退出；每端配置版本独立。
+
+TUI 始终并行订阅全部已配置 server。Review、Activity 和 Connections 显示来源，`[` / `]` 只切换筛选，不断开其他连接；`--server <name>` 指定初始筛选。每端独立重连、恢复事件游标和刷新快照，离线端保留上次数据并标记视图不完整。
+
+审批、取消和连接关闭始终发回记录所属 server。Policy 页用 `j` / `k` 或上下方向键选择 server，规则详情和 `p` 暂停、`m` 模式、`!` 紧急停止均作用于高亮的 server；其他页面在多个 server 的聚合视图下需先用 `[` / `]` 选定作用范围。`E` 单独确认全部紧急停止，显示各端成功或失败结果。紧急停止只暂停新任务并取消待审批、排队任务，运行中任务需单独取消。
 
 | 角色 | 权限 |
 | --- | --- |
-| admin | 管理主机、执行、传输、查看全部任务、TUI 审批、策略和连接控制 |
-| agent | 查询主机、执行、传输、查询和取消自己身份提交的任务 |
+| admin | 管理主机、执行、传输、全部任务、TUI 审批、策略和连接控制 |
+| agent | 查询主机、执行、传输、列出/查询/取消自己身份提交的任务 |
 
-权限由服务端验证，客户端不能通过声明自己是 TUI 获得审批权。凭据的隔离仍依赖操作系统权限：同一系统账号下能读取管理员 token 的进程也能使用它。
+权限由各 server 验证。本地与远程的身份、策略和审计互相独立；同一系统账号能读取管理员 token 的进程仍能使用它。
 
 ### 3. 为每台设备签发独立凭据
 
@@ -151,47 +183,49 @@ auth.yaml 在每次 RPC 开始时重新读取，修改无需重启；即使客�
 
 ## 服务器增删改查
 
-这些命令作用于当前选中的执行端：远程模式操作服务端配置，本地模式操作本地 daemon 配置。
+这些命令操作指定 server 的主机配置；同名主机可以存在于不同 server。下面以 `office` 为例。
 
 ```bash
 # 新增；--key 是执行端上的路径，远程模式下不是客户端路径
-ssh-use hosts add prod --addr 10.0.0.10 --user deploy --port 22 \
+ssh-use hosts add --server office prod --addr 10.0.0.10 --user deploy --port 22 \
   --key /home/ssh-use/.ssh/id_ed25519_ssh_use --tags prod,app
 
-ssh-use hosts list
-ssh-use hosts list --json
-ssh-use hosts get prod --json
+ssh-use hosts list --server office
+ssh-use hosts list --server office --json
+ssh-use hosts get --server office prod --json
 
 # 只修改给出的字段
-ssh-use hosts update prod --addr 10.0.0.11 --user deploy
-ssh-use hosts update prod --tags ''
+ssh-use hosts update --server office prod --addr 10.0.0.11 --user deploy
+ssh-use hosts update --server office prod --tags ''
 
-ssh-use hosts delete prod
+ssh-use hosts delete --server office prod
 ```
 
 `host` 是 `hosts` 的别名；`ls`、`rm` / `remove` 分别对应 `list`、`delete`。名称使用字母、数字、点、下划线和连字符，最长 128 字符。
 
 `list/get` 展示保存的原始字段：空 user/key、port=0 表示继承执行端的 defaults。`update --user ''`、`--key ''`、`--port 0` 恢复对应默认值；`--tags ''` 清空标签。
 
-写操作先获取配置版本，再提交修改；发生并发修改会返回 `config_conflict`，不会自动覆盖。自动化调用可传 `--if-revision <list/get返回的config_revision>`。配置验证成功后原子保存并热加载；失效的空闲连接会关闭，正在执行的操作继续使用自己的配置快照。远程模式下，等待审批或排队的任务如果发现配置变化，会拒绝执行并要求重新提交。
+写操作先获取配置版本，再提交修改；发生并发修改会返回 `config_conflict`，不会自动覆盖。自动化调用可传 `--if-revision <list/get返回的config_revision>`。配置验证成功后原子保存并热加载；失效的空闲连接会关闭，正在执行的操作继续使用自己的配置快照。等待审批或排队的任务如果发现配置变化，会拒绝执行并要求重新提交。
 
-远程模式只能执行已登记的主机，未知主机不会被当作地址直接连接。服务端 SSH 认证继续使用现有专用私钥文件；第一版不支持加密 SSH 私钥或 ssh-agent。目标机的公钥必须预先核实并写入**服务端账户**的 `~/.ssh/known_hosts`，不会自动信任未知主机。
+所有 server 都只能执行已登记的主机，未知主机不会被当作地址直接连接。服务端 SSH 认证继续使用现有专用私钥文件；第一版不支持加密 SSH 私钥或 ssh-agent。目标机的公钥必须预先核实并写入**服务端账户**的 `~/.ssh/known_hosts`，不会自动信任未知主机。
 
 ## 执行、审批和文件传输
 
 ```bash
-ssh-use exec prod -- uptime
-ssh-use exec prod -- 'systemctl restart nginx'
+ssh-use exec --server office prod -- uptime
+ssh-use exec --server office prod -- 'systemctl restart nginx'
 ssh-use tui              # 管理员打开；可在另一台设备审批
-ssh-use cp --atomic ./app.tar.gz prod:/srv/app.tar.gz
-ssh-use cp prod:/var/log/app.log ./app.log
+ssh-use cp --server office --atomic ./app.tar.gz prod:/srv/app.tar.gz
+ssh-use cp --server office prod:/var/log/app.log ./app.log
 ```
 
 exec 保持 stdout/stderr 和远端退出码语义。普通网络断开不取消已经接受的命令；服务端继续执行，受命令超时限制。Ctrl+C 会尝试发送显式取消请求，取消仍遵循现有 SSH 执行器的语义。
 
+SSH 建连遇到 EOF、连接重置、连接被拒绝或网络超时等临时错误时，服务端自动重试，最多尝试 3 次，两次等待分别为 250ms、500ms。重试只发生在 SSH 连接建立阶段，适用于 exec 和 cp；认证失败、主机指纹校验失败及其他配置错误直接返回。每次连接仍受 `connect_timeout` 限制，整个操作受命令超时限制；取消或命令超时会立即打断握手和重试等待。远端命令或文件传输开始后不会自动重跑。
+
 ```bash
-ssh-use jobs list          # 管理员；JSON 输出
-ssh-use jobs get <任务ID>  # 管理员或提交该任务的执行身份；JSON 输出
+ssh-use jobs list          # 各 server 上当前执行身份的任务；JSON 输出
+ssh-use jobs get --server office <任务ID>  # JSON 输出
 ```
 
 命令提交与输出订阅是两个独立 RPC。输出订阅在临时断线后自动重连，并从最后收到的游标继续读取；不会再次提交或执行命令。每个任务最多保留约 4 MiB / 1024 条实时消息，已完成任务的输出日志合计上限约 32 MiB、最多 200 个任务；这些实时日志只在当前服务进程内保留。游标过期或服务重启后，CLI 会明确报错并输出任务 ID 和请求 ID，可用 `jobs get` 查询已保存的结果与有上限的输出。
@@ -199,7 +233,7 @@ ssh-use jobs get <任务ID>  # 管理员或提交该任务的执行身份；JSON
 每次 exec 自动生成请求 ID。需要重试同一次提交时，必须复用原 ID：
 
 ```bash
-ssh-use exec --request-id deploy-20261003-001 prod -- 'systemctl restart app'
+ssh-use exec --server office --request-id deploy-20261003-001 prod -- 'systemctl restart app'
 ```
 
 同一设备身份、同一请求 ID、同一命令只接受一次，重复提交返回已有任务，不重跑；同一请求 ID 配不同命令会被拒绝。命令摘要和已接受标记持久化到 SQLite，即使审计记录按保留期清除，也不会重新执行旧 ID。请求标记目前不自动清理。CLI 不会自动重试 SSH 命令，也不保证远端操作恰好成功一次。
@@ -214,11 +248,21 @@ ssh-use exec --request-id deploy-20261003-001 prod -- 'systemctl restart app'
 
 TUI 平时接收增量事件和每 10 秒一次的轻量心跳，临时断线后自动重连。事件窗口最多约 4 MiB / 1024 条消息，游标过期或服务重启后自动重新获取快照。TUI 中每个任务的 stdout/stderr 预览最多各 4 KiB；完整实时输出由命令的 `WatchJob` 流提供，持久化输出仍遵循审计配置。
 
-这是远程协议 v2，不能与旧版 TLS JSON Lines 客户端/服务端混用。升级时同时更新远程服务端和所有客户端；现有 `client.yaml`、证书、token、主机配置和 SQLite 审计库可以继续使用。
+升级到统一协议 v3 时，本地 daemon、远程服务端与客户端需要使用配套版本。先处理运行中和待审批的任务，再停止旧服务。首次启动 v3 之前，从服务端 `config.yaml` 移出顶层 `tui` 配置块。便携凭据包、现有 ssh-use 审计库和主机配置可沿用，不再自动转换旧 agent-ssh 审计字段。
+
+在客户端的 shell 启动文件和 Agent 环境中移除旧连接变量，并清除当前 shell 中的值，否则连接命令会报错。
+
+```bash
+unset SSH_USE_CLIENT_CONFIG SSH_USE_SERVER SSH_USE_CA_FILE SSH_USE_TOKEN_FILE
+```
+
+按[注册和同时连接多个 server](#2-注册和同时连接多个-server)注册原凭据包，把移出的 `tui` 配置块保存到客户端 `servers.yaml`，再用 `ssh-use hosts list --server office` 验证，`office` 换成注册时使用的名称。
 
 ## 本地模式
 
-不配置远程 endpoint / client.yaml 时，原有本地 daemon 自动启动流程继续工作，本地仍使用 Unix socket + JSON Lines，二进制块保持原来的 Base64 兼容格式。服务端配置错误、证书错误或不可达都会显式报错，不会自动回退到本地。
+本地 server 自动管理的凭据位于数据目录的 `local-server/`，监听运行目录的 `ssh-use.sock`。连接同样经过 gRPC / Protobuf / TLS、角色认证、请求去重、任务与输出订阅和审计；不会开放本地 TCP 端口。所有 server 都要求启用审计，并拒绝执行未登记主机。
+
+隐式 `client.yaml` / `admin/client.yaml` 自动选择，以及 `SSH_USE_CLIENT_CONFIG`、`SSH_USE_SERVER`、`SSH_USE_CA_FILE`、`SSH_USE_TOKEN_FILE` 已移除。显式通过 `servers add` 注册凭据，使用 `--server` 选择目标，不维护旧配置适配层。
 
 ## 验证
 
@@ -237,4 +281,4 @@ go generate ./internal/rpcpb
 go test ./internal/protocol -run '^$' -bench BenchmarkChunkRoundTrip -benchmem
 ```
 
-生成脚本使用固定版本的 Go 插件，并将临时工具安装在临时目录。基准测试比较同一个 128 KiB 数据块的 JSON/Base64 与二进制 Protobuf 编解码，不能直接代表 SSH/SFTP 端到端吞吐。
+生成脚本使用固定版本的 Go 插件，并将临时工具安装在临时目录。基准测试测量 128 KiB 二进制 Protobuf 数据块的编解码，不能直接代表 SSH/SFTP 端到端吞吐。

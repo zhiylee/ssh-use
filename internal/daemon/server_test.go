@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/zhiylee/ssh-use/internal/policy"
 	"github.com/zhiylee/ssh-use/internal/protocol"
 	"github.com/zhiylee/ssh-use/internal/sshpool"
+	"github.com/zhiylee/ssh-use/internal/testutil"
 )
 
 func TestApprovalDecideAndCancel(t *testing.T) {
@@ -113,7 +113,7 @@ func TestReloadConfigAddsHostAndUpdatesPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var output bytes.Buffer
+	var output testutil.Messages
 	s.handleExec(context.Background(), protocol.NewEncoder(&output), protocol.Message{Type: "exec", Host: "new-server", Command: "uptime"})
 	if fake.executions != 1 || fake.lastExecHost.Addr != "10.20.30.40" || fake.lastExecHost.User != "deploy" || fake.lastExecHost.Port != 2222 {
 		t.Fatalf("new host was not applied: executions=%d host=%#v", fake.executions, fake.lastExecHost)
@@ -215,19 +215,15 @@ func TestWatchConfigReloadsChangedFile(t *testing.T) {
 
 func TestWatchConfigAllowsInitiallyMissingFile(t *testing.T) {
 	s := newTestServer(t)
-	events := make(chan protocol.Message, 1)
-	s.mu.Lock()
-	s.subscribers[events] = struct{}{}
-	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.watchConfig(ctx, 5*time.Millisecond)
 
-	select {
-	case event := <-events:
-		t.Fatalf("missing optional config emitted event: %#v", event)
-	case <-time.After(30 * time.Millisecond):
+	time.Sleep(30 * time.Millisecond)
+	if s.revision.Load() != 0 {
+		t.Fatal("missing optional config emitted an event")
 	}
+
 }
 
 func waitFor(t *testing.T, condition func() bool) {
@@ -278,6 +274,7 @@ func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("SSH_USE_CONFIG_PATH", filepath.Join(t.TempDir(), "config.yaml"))
 	cfg := config.Default()
+	cfg.Hosts["h"] = config.Host{Addr: "127.0.0.1"}
 	engine, err := policy.New(cfg.Policy)
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +286,6 @@ func newTestServer(t *testing.T) *Server {
 		audit:            &audit.Store{},
 		pool:             sshpool.New(),
 		commands:         map[string]*commandState{},
-		subscribers:      map[chan protocol.Message]struct{}{},
 		hostQueues:       map[string]*hostQueue{},
 		resumeCh:         make(chan struct{}),
 	}
@@ -384,47 +380,23 @@ func TestWaitApprovalApproveRejectTimeout(t *testing.T) {
 	}
 }
 
-func TestHandleConnSimpleRequests(t *testing.T) {
+func TestSimpleControlRequests(t *testing.T) {
 	s := newTestServer(t)
-	client, server := netPipe(t)
-	go s.handleConn(context.Background(), server)
-	enc := protocol.NewEncoder(client)
-	dec := protocol.NewDecoder(client)
-	if err := enc.Encode(protocol.Message{Type: "snapshot"}); err != nil {
-		t.Fatal(err)
+	if resp := s.request(context.Background(), protocol.Message{Type: "snapshot"}); !resp.OK {
+		t.Fatal(resp)
 	}
-	var resp protocol.Message
-	if err := dec.Decode(&resp); err != nil {
-		t.Fatal(err)
+	if resp := s.request(context.Background(), protocol.Message{Type: "unknown"}); resp.SSHUseErrorCode != "protocol_error" {
+		t.Fatal(resp)
 	}
-	if resp.Type != "snapshot" || !resp.OK {
-		t.Fatalf("resp=%#v", resp)
-	}
-	client.Close()
-
-	client, server = netPipe(t)
-	go s.handleConn(context.Background(), server)
-	enc = protocol.NewEncoder(client)
-	dec = protocol.NewDecoder(client)
-	if err := enc.Encode(protocol.Message{Type: "unknown"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := dec.Decode(&resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.Type != "error" || resp.SSHUseErrorCode != "protocol_error" {
-		t.Fatalf("resp=%#v", resp)
-	}
-	client.Close()
 }
 
-func TestHandleConnControlRequests(t *testing.T) {
+func TestControlRequests(t *testing.T) {
 	s := newTestServer(t)
 	s.pool = &fakeExecutor{}
 	state := &commandState{record: model.CommandRecord{ID: "cmd", Status: model.StatusPendingApproval}, approval: make(chan string, 1)}
 	s.addCommand(state)
 
-	resp := roundTripHandleConn(t, s, protocol.Message{Type: "approval.decide", ID: "cmd", Decision: "approve"})
+	resp := s.request(context.Background(), protocol.Message{Type: "approval.decide", ID: "cmd", Decision: "approve"})
 	if !resp.OK {
 		t.Fatalf("approval resp=%#v", resp)
 	}
@@ -432,66 +404,46 @@ func TestHandleConnControlRequests(t *testing.T) {
 		t.Fatalf("approval=%q", got)
 	}
 
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "daemon.pause", Paused: true})
+	resp = s.request(context.Background(), protocol.Message{Type: "daemon.pause", Paused: true})
 	if !resp.OK || !s.paused {
 		t.Fatalf("pause resp=%#v paused=%v", resp, s.paused)
 	}
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "policy.set_mode", Mode: config.ModeApproval})
+	resp = s.request(context.Background(), protocol.Message{Type: "policy.set_mode", Mode: config.ModeApproval})
 	if !resp.OK || s.policy.Mode() != config.ModeApproval {
 		t.Fatalf("mode resp=%#v mode=%s", resp, s.policy.Mode())
 	}
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "policy.set_mode", Mode: "bad"})
+	resp = s.request(context.Background(), protocol.Message{Type: "policy.set_mode", Mode: "bad"})
 	if resp.OK {
 		t.Fatalf("bad mode resp=%#v", resp)
 	}
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "connections.close_idle"})
+	resp = s.request(context.Background(), protocol.Message{Type: "connections.close_idle"})
 	if !resp.OK {
 		t.Fatalf("close idle resp=%#v", resp)
 	}
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "connections.close_host", Host: "h"})
+	resp = s.request(context.Background(), protocol.Message{Type: "connections.close_host", Host: "h"})
 	if !resp.OK {
 		t.Fatalf("close host resp=%#v", resp)
 	}
-	resp = roundTripHandleConn(t, s, protocol.Message{Type: "connections.close_host"})
+	resp = s.request(context.Background(), protocol.Message{Type: "connections.close_host"})
 	if resp.OK {
 		t.Fatalf("empty close host resp=%#v", resp)
 	}
 }
 
-func TestHandleSubscribeReceivesSnapshotAndBroadcast(t *testing.T) {
-	s := newTestServer(t)
-	client, server := netPipe(t)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.handleConn(context.Background(), server)
-	}()
-	enc := protocol.NewEncoder(client)
-	dec := protocol.NewDecoder(client)
+func TestGatewayEventsReceiveSnapshotAndBroadcast(t *testing.T) {
+	f := newGatewayFixture(t)
+	conn, enc, dec := gatewayConnect(t, f.admin)
+	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "subscribe_events"}); err != nil {
 		t.Fatal(err)
 	}
-	var snap protocol.Message
-	if err := dec.Decode(&snap); err != nil {
-		t.Fatal(err)
+	var msg protocol.Message
+	if err := dec.Decode(&msg); err != nil || msg.Type != "snapshot" {
+		t.Fatalf("%v %v", msg, err)
 	}
-	if snap.Type != "snapshot" {
-		t.Fatalf("snap=%#v", snap)
-	}
-	s.broadcast(protocol.Message{Type: "daemon.paused", Paused: true})
-	var event protocol.Message
-	if err := dec.Decode(&event); err != nil {
-		t.Fatal(err)
-	}
-	if event.Type != "daemon.paused" || !event.Paused {
-		t.Fatalf("event=%#v", event)
-	}
-	client.Close()
-	s.broadcast(protocol.Message{Type: "daemon.paused", Paused: false})
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("subscribe did not exit")
+	f.s.broadcast(protocol.Message{Type: "daemon.paused", Paused: true})
+	if err := dec.Decode(&msg); err != nil || msg.Type != "daemon.paused" || !msg.Paused {
+		t.Fatalf("%v %v", msg, err)
 	}
 }
 
@@ -529,7 +481,7 @@ func TestHandleExecBlockAndAllowWithFakePool(t *testing.T) {
 	s := newTestServer(t)
 	fake := &fakeExecutor{}
 	s.pool = fake
-	var buf bytes.Buffer
+	var buf testutil.Messages
 	enc := protocol.NewEncoder(&buf)
 	s.handleExec(context.Background(), enc, protocol.Message{Type: "exec", Host: "h", Command: "rm -rf /"})
 	if !bytes.Contains(buf.Bytes(), []byte("policy_blocked")) {
@@ -552,7 +504,7 @@ func TestHandleExecBlockAndAllowWithFakePool(t *testing.T) {
 func TestHandleExecSSHFailure(t *testing.T) {
 	s := newTestServer(t)
 	s.pool = &fakeExecutor{err: errors.New("boom"), noRemoteExit: true}
-	var buf bytes.Buffer
+	var buf testutil.Messages
 	s.handleExec(context.Background(), protocol.NewEncoder(&buf), protocol.Message{Type: "exec", Host: "h", Command: "uptime"})
 	if !bytes.Contains(buf.Bytes(), []byte("ssh_failed")) {
 		t.Fatalf("output=%s", buf.String())
@@ -566,8 +518,7 @@ func TestHandleTransferUploadAndDownload(t *testing.T) {
 	s.pool = fake
 	data := append([]byte{0, 1, 255}, bytes.Repeat([]byte("transfer"), 20000)...)
 
-	client, server := netPipe(t)
-	go s.handleConn(context.Background(), server)
+	client := transferSession(t, s)
 	enc := protocol.NewEncoder(client)
 	dec := protocol.NewDecoder(client)
 	if err := enc.Encode(protocol.Message{
@@ -575,7 +526,7 @@ func TestHandleTransferUploadAndDownload(t *testing.T) {
 		Host:         "h",
 		Direction:    "upload",
 		LocalPath:    "local.bin",
-		RemotePath:   "/remote.bin",
+		RemotePath:   "/gateway.bin",
 		Size:         int64(len(data)),
 		FileMode:     0o640,
 		PreserveMode: true,
@@ -605,11 +556,10 @@ func TestHandleTransferUploadAndDownload(t *testing.T) {
 	client.Close()
 
 	fake.stdout = data
-	client, server = netPipe(t)
-	go s.handleConn(context.Background(), server)
+	client = transferSession(t, s)
 	enc = protocol.NewEncoder(client)
 	dec = protocol.NewDecoder(client)
-	if err := enc.Encode(protocol.Message{Type: "file.transfer", Host: "h", Direction: "download", LocalPath: "local.bin", RemotePath: "/remote.bin", Size: -1}); err != nil {
+	if err := enc.Encode(protocol.Message{Type: "file.transfer", Host: "h", Direction: "download", LocalPath: "local.bin", RemotePath: "/gateway.bin", Size: -1}); err != nil {
 		t.Fatal(err)
 	}
 	var downloaded []byte
@@ -620,10 +570,7 @@ func TestHandleTransferUploadAndDownload(t *testing.T) {
 		}
 		switch msg.Type {
 		case "transfer.chunk":
-			chunk, err := protocol.DecodeData(msg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			chunk := msg.Payload
 			downloaded = append(downloaded, chunk...)
 		case "transfer.eof":
 			if msg.Bytes != int64(len(data)) || msg.Checksum != testChecksum(data) {
@@ -646,8 +593,7 @@ func TestHandleTransferRejectsFailedLocalCommit(t *testing.T) {
 	s := newTestServer(t)
 	s.policy.SetMode(config.ModeAuto)
 	s.pool = &fakeExecutor{stdout: []byte("data")}
-	client, server := netPipe(t)
-	go s.handleConn(context.Background(), server)
+	client := transferSession(t, s)
 	enc := protocol.NewEncoder(client)
 	dec := protocol.NewDecoder(client)
 	if err := enc.Encode(protocol.Message{Type: "file.transfer", Host: "h", Direction: "download", LocalPath: "local", RemotePath: "/remote", Size: -1}); err != nil {
@@ -752,24 +698,19 @@ func (f *fakeExecutor) CloseAllIdle()                  {}
 func (f *fakeExecutor) CloseHostIdle(host string) bool { return host == "h" }
 func (f *fakeExecutor) ApplyConfig(*config.Config)     {}
 
-func netPipe(t *testing.T) (client, server net.Conn) {
+// Exercise the transfer service with typed messages; transport/authentication is
+// covered by the Gateway integration tests over both supported listeners.
+func transferSession(t *testing.T, s *Server) protocol.Connection {
 	t.Helper()
-	return net.Pipe()
-}
-
-func roundTripHandleConn(t *testing.T, s *Server, req protocol.Message) protocol.Message {
-	t.Helper()
-	client, server := netPipe(t)
-	defer client.Close()
-	go s.handleConn(context.Background(), server)
-	enc := protocol.NewEncoder(client)
-	dec := protocol.NewDecoder(client)
-	if err := enc.Encode(req); err != nil {
-		t.Fatal(err)
-	}
-	var resp protocol.Message
-	if err := dec.Decode(&resp); err != nil {
-		t.Fatal(err)
-	}
-	return resp
+	c, peer := testutil.Pipe()
+	t.Cleanup(func() { c.Close() })
+	go func() {
+		defer peer.Close()
+		req, err := peer.Receive()
+		if err != nil {
+			return
+		}
+		s.handleTransfer(context.Background(), peer, protocol.NewEncoder(peer), protocol.NewDecoder(peer), req)
+	}()
+	return c
 }

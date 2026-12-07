@@ -49,7 +49,6 @@ type Config struct {
 	Policy   PolicyConfig    `yaml:"policy"`
 	Audit    AuditConfig     `yaml:"audit"`
 	Approval ApprovalConfig  `yaml:"approval"`
-	TUI      TUIConfig       `yaml:"tui"`
 }
 
 type DefaultsConfig struct {
@@ -95,12 +94,6 @@ type AuditConfig struct {
 type ApprovalConfig struct {
 	Timeout      Duration `yaml:"timeout"`
 	ConfirmRisks []string `yaml:"confirm_risks"`
-}
-
-type TUIConfig struct {
-	Theme         string `yaml:"theme"`
-	FocusPending  *bool  `yaml:"focus_pending"`
-	BellOnPending bool   `yaml:"bell_on_pending"`
 }
 
 func Load() (*Config, error) {
@@ -253,7 +246,6 @@ func Default() *Config {
 	builtinRules := true
 	auditEnabled := true
 	redactSecrets := true
-	focusPending := true
 	return &Config{
 		Defaults: DefaultsConfig{
 			User:           "root",
@@ -279,10 +271,6 @@ func Default() *Config {
 		Approval: ApprovalConfig{
 			Timeout:      Duration{Duration: 30 * time.Minute},
 			ConfirmRisks: []string{"high", "critical"},
-		},
-		TUI: TUIConfig{
-			Theme:        "dark",
-			FocusPending: &focusPending,
 		},
 	}
 }
@@ -340,12 +328,6 @@ func (c *Config) ApplyDefaults() {
 	if c.Approval.ConfirmRisks == nil {
 		c.Approval.ConfirmRisks = append([]string(nil), defaults.Approval.ConfirmRisks...)
 	}
-	if c.TUI.Theme == "" {
-		c.TUI.Theme = defaults.TUI.Theme
-	}
-	if c.TUI.FocusPending == nil {
-		c.TUI.FocusPending = defaults.TUI.FocusPending
-	}
 }
 
 func (c *Config) Clone() *Config {
@@ -369,7 +351,6 @@ func (c *Config) Clone() *Config {
 	clone.Policy.BuiltinRules = cloneBool(c.Policy.BuiltinRules)
 	clone.Audit.Enabled = cloneBool(c.Audit.Enabled)
 	clone.Audit.RedactSecrets = cloneBool(c.Audit.RedactSecrets)
-	clone.TUI.FocusPending = cloneBool(c.TUI.FocusPending)
 	return &clone
 }
 
@@ -451,7 +432,7 @@ func (c *Config) RedactSecrets() bool {
 func (c *Config) ResolveHost(name string) (Host, error) {
 	host, ok := c.Hosts[name]
 	if !ok {
-		host = Host{Addr: name}
+		return Host{}, fmt.Errorf("unknown registered host %q", name)
 	}
 	if host.Addr == "" {
 		return Host{}, fmt.Errorf("host %q has no addr", name)

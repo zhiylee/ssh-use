@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zhiylee/ssh-use/internal/gateway"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
-	"github.com/zhiylee/ssh-use/internal/remote"
 	"github.com/zhiylee/ssh-use/internal/rpcpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -38,7 +38,7 @@ type rpcGateway struct {
 func serveRPC(parent context.Context, listener net.Listener, s *Server, authFile string, cert tls.Certificate) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	gateway := &rpcGateway{s: s, ctx: ctx, jobs: map[string]*messageJournal{}, taskSlots: make(chan struct{}, 128)}
+	service := &rpcGateway{s: s, ctx: ctx, jobs: map[string]*messageJournal{}, taskSlots: make(chan struct{}, 128)}
 	s.mu.Lock()
 	s.events = newJournal()
 	s.events.next = s.revision.Load()
@@ -47,7 +47,7 @@ func serveRPC(parent context.Context, listener net.Listener, s *Server, authFile
 	authenticate := func(ctx context.Context) (context.Context, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		versions := md.Get("ssh-use-version")
-		if len(versions) != 1 || versions[0] != fmt.Sprint(remote.Version) {
+		if len(versions) != 1 || versions[0] != fmt.Sprint(gateway.Version) {
 			return nil, status.Error(codes.FailedPrecondition, "unsupported ssh-use protocol version")
 		}
 		values := md.Get("authorization")
@@ -58,7 +58,7 @@ func serveRPC(parent context.Context, listener net.Listener, s *Server, authFile
 		if len(token) < 32 || len(token) > 512 {
 			return nil, status.Error(codes.Unauthenticated, "invalid token")
 		}
-		auth, err := remote.LoadAuth(authFile)
+		auth, err := gateway.LoadAuth(authFile)
 		if err != nil {
 			return nil, status.Error(codes.Unauthenticated, "authentication failed")
 		}
@@ -104,7 +104,7 @@ func serveRPC(parent context.Context, listener net.Listener, s *Server, authFile
 			return handler(srv, &identityStream{ServerStream: stream, ctx: authenticated})
 		}),
 	)
-	rpcpb.RegisterGatewayServer(server, gateway)
+	rpcpb.RegisterGatewayServer(server, service)
 	var background sync.WaitGroup
 	background.Add(3)
 	go func() { defer background.Done(); s.idleReaper(ctx) }()
@@ -114,15 +114,15 @@ func serveRPC(parent context.Context, listener net.Listener, s *Server, authFile
 	go func() {
 		defer close(stopped)
 		<-ctx.Done()
-		gateway.mu.Lock()
-		gateway.stopped = true
-		gateway.mu.Unlock()
+		service.mu.Lock()
+		service.stopped = true
+		service.mu.Unlock()
 		server.Stop()
 	}()
 	err := server.Serve(listener)
 	cancel()
 	<-stopped
-	gateway.wg.Wait()
+	service.wg.Wait()
 	background.Wait()
 	s.pool.CloseAllIdle()
 	if parent.Err() != nil || err == grpc.ErrServerStopped {
@@ -156,6 +156,19 @@ func (g *rpcGateway) Request(ctx context.Context, p *rpcpb.Message) (*rpcpb.Mess
 	msg := protocol.FromWireMessage(p)
 	if reply := g.prepare(ctx, msg); reply != nil {
 		return protocol.ToWireMessage(reply), nil
+	}
+	if msg.Type == "jobs.list" {
+		who, _ := ctx.Value(identityKey{}).(identity)
+		snapshot := g.s.snapshot()
+		jobs := make([]model.CommandRecord, 0, len(snapshot.Commands))
+		for _, rec := range snapshot.Commands {
+			if who.role == "admin" || rec.Source == "device:"+who.name {
+				jobs = append(jobs, rec)
+			}
+		}
+		reply := protocol.Message{Type: "jobs", OK: true, Commands: jobs}
+		previewSnapshot(&reply)
+		return protocol.ToWireMessage(&reply), nil
 	}
 	switch msg.Type {
 	case "exec", "file.transfer", "subscribe_events":
@@ -288,12 +301,8 @@ func (g *rpcGateway) WatchEvents(req *rpcpb.WatchRequest, stream grpc.ServerStre
 	if reply := g.prepare(stream.Context(), &msg); reply != nil {
 		return status.Error(codes.PermissionDenied, reply.Error)
 	}
-	// Existing approval status checks count RPC subscribers too.
-	subscriber := make(chan protocol.Message)
-	g.s.mu.Lock()
-	g.s.subscribers[subscriber] = struct{}{}
-	g.s.mu.Unlock()
-	defer func() { g.s.mu.Lock(); delete(g.s.subscribers, subscriber); g.s.mu.Unlock() }()
+	g.s.watchers.Add(1)
+	defer g.s.watchers.Add(-1)
 	writer := newRPCWriter(stream.Context(), stream.Send)
 	defer writer.close()
 	cursor := req.Cursor

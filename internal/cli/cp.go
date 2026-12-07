@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/zhiylee/ssh-use/internal/protocol"
 )
@@ -38,6 +39,11 @@ type copyEndpoint struct {
 }
 
 func RunCopy(args []string) int {
+	args, serverName, err := serverArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 2
+	}
 	spec, err := parseCopyArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
@@ -76,13 +82,19 @@ func RunCopy(args []string) int {
 	}
 
 	ctx := context.Background()
-	if err := ensureDaemonFn(ctx); err != nil {
+	manager, err := loadManagerFn("agent")
+	if err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 		return 1
 	}
-	conn, err := connectFn()
+	server, err := manager.Resolve(ctx, serverName, "host", spec.host)
 	if err != nil {
-		fmt.Fprintf(stderr, "ssh-use: connect daemon: %v\n", err)
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	conn, err := server.Connect(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: server %s: %v\n", server.Name(), err)
 		return 1
 	}
 	defer conn.Close()
@@ -100,7 +112,9 @@ func RunCopy(args []string) int {
 			interrupted.Store(true)
 			id, _ := commandID.Load().(string)
 			if id != "" {
-				cancelRequestFn(id)
+				cancelCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _ = server.Request(cancelCtx, protocol.Message{Type: "command.cancel", ID: id})
+				stop()
 			}
 			_ = conn.Close()
 		case <-done:
@@ -110,14 +124,9 @@ func RunCopy(args []string) int {
 	enc := protocol.NewEncoder(conn)
 	dec := protocol.NewDecoder(conn)
 	cwd, _ := getwdFn()
-	sourceName := getenvFn("SSH_USE_SOURCE")
-	if sourceName == "" {
-		sourceName = "unknown"
-	}
 	if err := enc.Encode(protocol.Message{
 		Type:         "file.transfer",
 		Host:         spec.host,
-		Source:       sourceName,
 		CWD:          cwd,
 		ClientPID:    getpidFn(),
 		Direction:    spec.direction,
@@ -209,12 +218,7 @@ func RunCopy(args []string) int {
 				continue
 			}
 			downloadSeq = msg.Seq
-			data, decodeErr := protocol.DecodeData(msg)
-			if decodeErr != nil {
-				sink.fail(fmt.Errorf("decode transfer chunk: %w", decodeErr))
-				continue
-			}
-			sink.consume(data)
+			sink.consume(msg.Payload)
 		case "transfer.eof":
 			if sink == nil {
 				fmt.Fprintln(stderr, "ssh-use: received transfer.eof before transfer.ready")

@@ -18,7 +18,7 @@ type messageJournal struct {
 
 func newJournal() *messageJournal { return &messageJournal{changed: make(chan struct{})} }
 func messageBytes(m protocol.Message) int {
-	n := 256 + len(m.Payload) + len(m.Data) + len(m.Command) + len(m.Error)
+	n := 256 + len(m.Payload) + len(m.Command) + len(m.Error)
 	if m.Record != nil {
 		n += len(m.Record.Stdout) + len(m.Record.Stderr) + len(m.Record.Command) + 1024
 	}

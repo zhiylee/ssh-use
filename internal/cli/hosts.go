@@ -15,9 +15,12 @@ import (
 	"github.com/zhiylee/ssh-use/internal/protocol"
 )
 
-var managementRequestFn = client.Request
-
 func RunHosts(args []string) int {
+	args, serverName, err := serverArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 2
+	}
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
@@ -63,9 +66,74 @@ func RunHosts(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	role := "agent"
+	if mutate {
+		role = "admin"
+	}
+	manager, err := loadManagerFn(role)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	if op == "list" {
+		servers, err := manager.Select(serverName)
+		if err != nil {
+			fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+			return 1
+		}
+		results := client.Query(ctx, servers, protocol.Message{Type: "hosts.list"})
+		code := 0
+		for _, r := range results {
+			if r.Error != "" {
+				code = 1
+			}
+		}
+		if *asJSON {
+			if writeJSON(results) != 0 {
+				return 1
+			}
+			return code
+		}
+		w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "SERVER\tNAME\tADDRESS\tUSER\tPORT\tTAGS")
+		for _, r := range results {
+			if r.Error != "" {
+				fmt.Fprintf(stderr, "ssh-use: server %s: %s\n", r.Server, r.Error)
+				continue
+			}
+			names := make([]string, 0, len(r.Message.Hosts))
+			for n := range r.Message.Hosts {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				h := r.Message.Hosts[n]
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", r.Server, n, h.Addr, h.User, h.Port, strings.Join(h.Tags, ","))
+			}
+		}
+		_ = w.Flush()
+		return code
+	}
+	var server client.Server
+	if op == "add" {
+		servers, selectErr := manager.Select(serverName)
+		if selectErr != nil {
+			err = selectErr
+		} else if len(servers) != 1 {
+			err = fmt.Errorf("hosts add requires --server when multiple servers are configured")
+		} else {
+			server = servers[0]
+		}
+	} else {
+		server, err = manager.Resolve(ctx, serverName, "host", name)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
 	req := protocol.Message{Type: "hosts." + op, Host: name, ConfigRevision: *expected}
 	if mutate && req.ConfigRevision == "" {
-		resp, err := managementRequestFn(ctx, protocol.Message{Type: "hosts.list"})
+		resp, err := server.Request(ctx, protocol.Message{Type: "hosts.list"})
 		if err != nil {
 			fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 			return 1
@@ -102,16 +170,16 @@ func RunHosts(args []string) int {
 		}
 		req.HostPatch = p
 	}
-	resp, err := managementRequestFn(ctx, req)
+	resp, err := server.Request(ctx, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 		return 1
 	}
 	if *asJSON {
-		return writeJSON(resp)
+		return writeJSON(client.Result{Server: server.Name(), Message: resp})
 	}
 	if mutate {
-		fmt.Fprintf(stdout, "%s: %s\n", op, name)
+		fmt.Fprintf(stdout, "%s: %s/%s\n", op, server.Name(), name)
 		return 0
 	}
 	hosts := resp.Hosts
@@ -124,10 +192,10 @@ func RunHosts(args []string) int {
 	}
 	sort.Strings(names)
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tADDRESS\tUSER\tPORT\tKEY\tTAGS")
+	fmt.Fprintln(w, "SERVER\tNAME\tADDRESS\tUSER\tPORT\tTAGS")
 	for _, n := range names {
 		h := hosts[n]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", n, h.Addr, h.User, h.Port, h.Key, strings.Join(h.Tags, ","))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", server.Name(), n, h.Addr, h.User, h.Port, strings.Join(h.Tags, ","))
 	}
 	_ = w.Flush()
 	return 0
@@ -144,23 +212,53 @@ func writeJSON(value any) int {
 }
 
 func RunJobs(args []string) int {
-	req := protocol.Message{Type: "snapshot"}
+	args, serverName, err := serverArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 2
+	}
+	req := protocol.Message{Type: "jobs.list"}
 	if len(args) == 1 && args[0] == "list" {
 	} else if len(args) == 2 && args[0] == "get" {
 		req = protocol.Message{Type: "command.get", ID: args[1]}
 	} else {
-		fmt.Fprintln(stderr, "usage: ssh-use jobs list | jobs get <id> (JSON output)")
+		fmt.Fprintln(stderr, "usage: ssh-use jobs list | jobs get [--server name] <id>")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	resp, err := managementRequestFn(ctx, req)
+	manager, err := loadManagerFn("agent")
 	if err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 		return 1
 	}
-	if req.Type == "snapshot" {
-		return writeJSON(resp.Commands)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if req.Type == "jobs.list" {
+		servers, err := manager.Select(serverName)
+		if err != nil {
+			fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+			return 1
+		}
+		results := client.Query(ctx, servers, req)
+		code := 0
+		for _, r := range results {
+			if r.Error != "" {
+				code = 1
+			}
+		}
+		if writeJSON(results) != 0 {
+			return 1
+		}
+		return code
 	}
-	return writeJSON(resp.Record)
+	server, err := manager.Resolve(ctx, serverName, "job", req.ID)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	resp, err := server.Request(ctx, req)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	return writeJSON(client.Result{Server: server.Name(), Message: resp})
 }

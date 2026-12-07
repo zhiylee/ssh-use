@@ -1,6 +1,6 @@
 # ssh-use 需求代办列表
 
-更新时间：2026-10-04
+更新时间：2026-10-16
 
 本文档将竞品调研结论转化为可执行需求。现有产品定义和架构约束以 [ssh-use-design.md](./ssh-use-design.md) 为准。
 
@@ -15,17 +15,13 @@
 
 ## 当前基线
 
-- [x] 产品、CLI、配置路径和运行时标识统一为 `ssh-use`，Go module 为 `github.com/zhiylee/ssh-use`。
-- [x] 提供 `ssh-use exec`、`ssh-use cp`、`ssh-use tui` 和 `ssh-use tui --safe`。
-- [x] daemon 自动启动并通过 Unix socket 提供 JSON lines 协议。
-- [x] SSH client 连接池、断线重连和空闲连接回收。
-- [x] stdout/stderr 流式返回并保留远端 exit code。
-- [x] 单文件 SFTP 上传、下载、stdin/stdout 和可选原子替换。
-- [x] `auto`、`sensitive`、`approval` 三种执行模式。
-- [x] 策略识别、TUI 审批、取消、暂停和 emergency stop。
-- [x] SQLite 审计、输出截断和基础秘密脱敏。
-- [x] 默认启用 `known_hosts` 主机密钥校验。
-- [x] 完整 Go 测试、`go vet` 和构建通过。
+- [x] 产品、CLI 和模块名统一为 ssh-use，正式 Agent Skill 随二进制安装。
+- [x] 本地和远程统一为协议 v3：gRPC / Protobuf / TLS，同一个任务和认证服务。
+- [x] server 清单、独立角色凭据、多端并行连接、明确目标路由和部分失败结果。
+- [x] TUI 聚合审批、活动和 SSH 连接，按 server 筛选，每端独立重连与快照恢复。
+- [x] 请求持久化去重、断线输出续接、单文件 SFTP、原子替换和校验。
+- [x] 策略、审批、取消、暂停、紧急停止、SQLite 审计和脱敏。
+- [x] 移除旧 JSON Lines、隐式单 endpoint 配置和旧数据库字段自动转换。
 
 ## P0：Agent Skill
 

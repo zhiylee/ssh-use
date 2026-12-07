@@ -11,6 +11,8 @@ import (
 )
 
 func TestHostsCRUDRequests(t *testing.T) {
+	var testOut, testErr bytes.Buffer
+	defer stubCLI(t, &testOut, &testErr)()
 	old := managementRequestFn
 	oldOut, oldErr := stdout, stderr
 	t.Cleanup(func() { managementRequestFn = old; stdout = oldOut; stderr = oldErr })
@@ -57,6 +59,8 @@ func TestHostsCRUDRequests(t *testing.T) {
 }
 
 func TestHostsRejectsInvalidArgumentsBeforeConnection(t *testing.T) {
+	var testOut, testErr bytes.Buffer
+	defer stubCLI(t, &testOut, &testErr)()
 	old := managementRequestFn
 	oldErr := stderr
 	t.Cleanup(func() { managementRequestFn = old; stderr = oldErr })

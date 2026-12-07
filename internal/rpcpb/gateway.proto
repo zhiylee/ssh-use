@@ -1,5 +1,5 @@
 syntax = "proto3";
-package sshuse.v2;
+package sshuse.v3;
 option go_package = "github.com/zhiylee/ssh-use/internal/rpcpb";
 import "google/protobuf/timestamp.proto";
 
@@ -109,7 +109,7 @@ message RuntimeSettings {
 
 message Message {
   uint64 cursor = 1;
-  int64 version = 2;
+  reserved 2;
   string config_revision = 3;
   Host host_config = 4;
   HostPatch host_patch = 5;

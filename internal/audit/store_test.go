@@ -91,60 +91,19 @@ func TestRestartMarksOnlyUnfinishedTasksUnknown(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesLegacyErrorColumn(t *testing.T) {
+func TestOpenRejectsUnsupportedSchema(t *testing.T) {
 	t.Setenv("SSH_USE_DATA_DIR", t.TempDir())
-	ctx := context.Background()
 	store, err := Open(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
-	rec := model.CommandRecord{
-		ID:              "legacy",
-		CreatedAt:       time.Now(),
-		Host:            "prod1",
-		Command:         "uptime",
-		DisplayCommand:  "uptime",
-		Status:          model.StatusRejected,
-		SSHUseErrorCode: "approval_rejected",
-	}
-	if err := store.Save(ctx, rec); err != nil {
+	if _, err := store.db.Exec(`ALTER TABLE commands RENAME COLUMN ssh_use_error_code TO obsolete_error`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `ALTER TABLE commands RENAME COLUMN ssh_use_error_code TO agent_ssh_error_code`); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err = Open(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recent, err := store.Recent(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].ID != rec.ID || recent[0].Command != rec.Command || recent[0].SSHUseErrorCode != rec.SSHUseErrorCode {
-		t.Fatalf("migrated records = %#v", recent)
-	}
-	rec.SSHUseErrorCode = "cancelled"
-	if err := store.Save(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err = Open(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recent, err = store.Recent(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].SSHUseErrorCode != "cancelled" {
-		t.Fatalf("updated records = %#v", recent)
+	store.Close()
+	if store, err := Open(true); err == nil {
+		store.Close()
+		t.Fatal("silently accepted unsupported audit schema")
 	}
 }
 

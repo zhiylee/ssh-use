@@ -35,6 +35,15 @@ func LogPath() string {
 	return filepath.Join(RuntimeDir(), "daemon.log")
 }
 
+func ServersPath() string {
+	if path := os.Getenv("SSH_USE_SERVERS_CONFIG"); path != "" {
+		return ExpandHome(path)
+	}
+	return filepath.Join(filepath.Dir(ConfigPath()), "servers.yaml")
+}
+
+func LocalServerDir() string { return filepath.Join(DataDir(), "local-server") }
+
 func ConfigPath() string {
 	if path := os.Getenv("SSH_USE_CONFIG_PATH"); path != "" {
 		return path

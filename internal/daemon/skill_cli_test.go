@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhiylee/ssh-use/internal/client"
 	"github.com/zhiylee/ssh-use/internal/config"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
 	"github.com/zhiylee/ssh-use/internal/sshpool"
+	"gopkg.in/yaml.v3"
 )
 
 // Exercises the installed skill's CLI commands through the real authenticated
@@ -30,14 +32,25 @@ func TestAgentSkillCLIWorkflow(t *testing.T) {
 		t.Fatalf("build CLI: %v\n%s", err, out)
 	}
 	executor := &skillExecutor{fakeExecutor: fakeExecutor{stdout: []byte("file data\x00\xff\n")}}
-	f := newRemoteFixture(t, func(server *Server) { server.pool = executor })
+	f := newGatewayFixture(t, func(server *Server) { server.pool = executor })
 	env := []string{}
 	for _, item := range os.Environ() {
 		if !strings.HasPrefix(item, "SSH_USE_") {
 			env = append(env, item)
 		}
 	}
-	env = append(env, "SSH_USE_CLIENT_CONFIG="+filepath.Join(f.dir, "agent", "client.yaml"), "SSH_USE_SERVER="+f.agent.Endpoint, "SSH_USE_CA_FILE="+f.agent.CAFile, "SSH_USE_TOKEN_FILE="+f.agent.TokenFile)
+	agentFile := filepath.Join(f.dir, "agent", "client.yaml")
+	bundle, _ := yaml.Marshal(f.agent)
+	if err := os.WriteFile(agentFile, bundle, 0600); err != nil {
+		t.Fatal(err)
+	}
+	registryFile := filepath.Join(dir, "servers.yaml")
+	registry, _ := yaml.Marshal(client.Registry{Servers: map[string]client.ServerConfig{"office": {Agent: agentFile}}, TUI: client.DefaultConsole()})
+	if err := os.WriteFile(registryFile, registry, 0600); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "SSH_USE_SERVERS_CONFIG="+registryFile)
+
 	command := func(ctx context.Context, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Env = env
@@ -69,8 +82,8 @@ func TestAgentSkillCLIWorkflow(t *testing.T) {
 		t.Fatalf("installed skill: %v", err)
 	}
 	out, errOut, code := run("hosts", "list", "--json")
-	var hosts protocol.Message
-	if code != 0 || json.Unmarshal([]byte(out), &hosts) != nil || !hosts.OK || hosts.Hosts["h"].Addr == "" || executor.calls.Load() != 0 {
+	var hosts []client.Result
+	if code != 0 || json.Unmarshal([]byte(out), &hosts) != nil || len(hosts) != 1 || !hosts[0].Message.OK || hosts[0].Message.Hosts["h"].Addr == "" || executor.calls.Load() != 0 {
 		t.Fatalf("host discovery: %d %s %s", code, out, errOut)
 	}
 	out, errOut, code = run("exec", "--request-id", "skill-readonly", "h", "--", "uptime")
@@ -106,12 +119,12 @@ func TestAgentSkillCLIWorkflow(t *testing.T) {
 			<-done
 			t.Fatal("sensitive command did not wait for human approval")
 		}
-		if resp := remoteRequest(t, f.agent, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); resp.OK {
+		if resp := gatewayRequest(t, f.agent, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); resp.OK {
 			cancel()
 			<-done
 			t.Fatal("agent credential approved its own command")
 		}
-		if resp := remoteRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: decision}); !resp.OK {
+		if resp := gatewayRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: decision}); !resp.OK {
 			cancel()
 			<-done
 			t.Fatalf("fixture human decision: %#v", resp)

@@ -38,43 +38,9 @@ func TestProtobufPreservesBinaryAndOptionalFields(t *testing.T) {
 		t.Fatal("protobuf lost binary data, field presence, time, or policy metadata")
 	}
 }
-func TestLocalJSONStillPreservesBinaryChunks(t *testing.T) {
-	want := []byte{0, 255, 128, '\n'}
-	var buf bytes.Buffer
-	if err := NewEncoder(&buf).Encode(Chunk("transfer.chunk", "id", 1, want)); err != nil {
-		t.Fatal(err)
-	}
-	var m Message
-	if err := NewDecoder(&buf).Decode(&m); err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeData(m)
-	if err != nil || !bytes.Equal(want, got) {
-		t.Fatalf("legacy local chunk: %v %v", got, err)
-	}
-}
 func BenchmarkChunkRoundTrip(b *testing.B) {
 	data := bytes.Repeat([]byte{0, 255, 128, '\n'}, ChunkSize/4)
 	msg := Chunk("transfer.chunk", "job", 1, data)
-	b.Run("JSONBase64", func(b *testing.B) {
-		b.ReportAllocs()
-		b.SetBytes(int64(len(data)))
-		var buf bytes.Buffer
-		for b.Loop() {
-			buf.Reset()
-			if err := NewEncoder(&buf).Encode(msg); err != nil {
-				b.Fatal(err)
-			}
-			b.ReportMetric(float64(buf.Len()), "wire-B")
-			var decoded Message
-			if err := NewDecoder(&buf).Decode(&decoded); err != nil {
-				b.Fatal(err)
-			}
-			if _, err := DecodeData(decoded); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
 	b.Run("Protobuf", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(data)))
@@ -89,9 +55,7 @@ func BenchmarkChunkRoundTrip(b *testing.B) {
 			if err := proto.Unmarshal(wire, &decoded); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := DecodeData(*FromWireMessage(&decoded)); err != nil {
-				b.Fatal(err)
-			}
+
 		}
 	})
 }

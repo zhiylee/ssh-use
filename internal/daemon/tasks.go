@@ -3,52 +3,11 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"net"
 
 	"github.com/zhiylee/ssh-use/internal/protocol"
-	"github.com/zhiylee/ssh-use/internal/remote"
 )
-
-type RemoteOptions struct{ Listen, CertFile, KeyFile, AuthFile string }
-
-func RunRemote(ctx context.Context, opts RemoteOptions) error {
-	if opts.CertFile == "" || opts.KeyFile == "" || opts.AuthFile == "" {
-		return fmt.Errorf("--tls-cert, --tls-key and --auth-file are required")
-	}
-	cert, err := tls.LoadX509KeyPair(opts.CertFile, opts.KeyFile)
-	if err != nil {
-		return err
-	}
-	if _, err := remote.LoadAuth(opts.AuthFile); err != nil {
-		return err
-	}
-	unlock, err := lockInstance()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	s, err := newServer()
-	if err != nil {
-		return err
-	}
-	defer s.audit.Close()
-	if !s.cfg.AuditEnabled() {
-		return fmt.Errorf("server mode requires audit.enabled for durable task records")
-	}
-	s.remote = true
-	if err := s.audit.MarkInterrupted(ctx); err != nil {
-		return err
-	}
-	listener, err := net.Listen("tcp", opts.Listen)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	return serveRPC(ctx, listener, s, opts.AuthFile, cert)
-}
 
 func (s *Server) reserveExec(ctx context.Context, req *protocol.Message) (bool, protocol.Message) {
 	if len(req.RequestID) < 1 || len(req.RequestID) > 128 {
@@ -76,7 +35,7 @@ func (s *Server) authorized(role, name string, req protocol.Message) bool {
 		return true
 	}
 	switch req.Type {
-	case "ping", "exec", "file.transfer", "hosts.list", "hosts.get":
+	case "ping", "jobs.list", "exec", "file.transfer", "hosts.list", "hosts.get":
 		return true
 	case "command.cancel", "command.get", "command.watch":
 		if state := s.getCommand(req.ID); state != nil {

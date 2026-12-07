@@ -38,22 +38,18 @@ ssh-use skill install --agent claude --force
 
 ## 准备执行身份
 
-集中 gateway 模式下，由操作者为 Agent 准备 `agent` 角色的客户端配置目录，启动 Agent 前设置路径：
+由操作者为每个 server 准备独立角色的凭据并显式注册：
 
 ```bash
-export SSH_USE_CLIENT_CONFIG=/path/to/agent/client.yaml
+ssh-use servers add office --agent /path/office/agent/client.yaml
 ssh-use hosts list --json
 ```
 
-不要把 token 内容写入提示词或 Skill。管理员配置由人使用，将其完整放在 `~/.config/ssh-use/admin/`，在另一个未显式指定执行身份的终端连接同一 gateway：
+人类操作者在自己的配置中为同一个 server 注册 `--admin /path/office/admin/client.yaml`，再用 `ssh-use tui` 审批。可以在首次注册时同时提供 `--agent` 和 `--admin`。不要把 token 内容写入提示词或 Skill；Agent 不代替操作者配置连接或提供管理员凭据。
 
-```bash
-ssh-use tui
-```
+无清单时默认提供自动管理的本地 server。它与远程 server 使用相同的 gRPC、身份认证、请求去重和输出恢复。多 server 清单位于 `servers.yaml`；可用 `SSH_USE_SERVERS_CONFIG` 选择独立清单。原单 endpoint 环境变量和隐式配置选择已移除。操作者仍需准备主机别名、专用 SSH 私钥和核实过的 known_hosts。
 
-TUI 自动选择 `admin/client.yaml`，普通 CLI 的默认执行身份不变。显式指定 `SSH_USE_CLIENT_CONFIG` 等远程连接环境变量时保留该选择；自定义管理员配置目录仍可用 `SSH_USE_CLIENT_CONFIG=/path/to/admin/client.yaml ssh-use tui`。
-
-本地模式不配置 gateway，CLI 自动启动 daemon；操作者预先准备主机别名、专用 SSH 密钥和核实过的 known_hosts。部署和配置详见 [README](../README.md)。Skill 不替操作者登记密钥或调整策略。
+发现结果以 server 分组，后续执行、传输和任务查询都固定 `--server <name>`。同名主机、任何一端不可达或发现结果不完整时，Agent 不能猜测目标或更换 server。部署和配置详见 [README](../README.md)。
 
 ## 调用
 
@@ -70,7 +66,7 @@ Skill 也允许按描述自动选择，仅适用于用户请求远程主机操�
 重启 prod 上的 nginx，等待我在 TUI 里批准。
 ```
 
-Agent 先查询主机清单；别名完全匹配优先，否则地址或标签只能匹配唯一目标。有歧义时列出候选别名并等待选择。主机清单可能含密钥文件路径，Agent 不应将原始清单或敏感字段转述给用户。
+Agent 先查询主机清单，优先匹配完全一致的别名。通过地址或标签匹配时，目标必须唯一。有歧义时按 `server/别名` 列出候选并等待选择。Agent 只呈现选择目标所需的别名、地址和标签。
 
 审批、排队和心跳不是失败。Agent 保持原 CLI 进程并通知人审批，不自行操作 TUI、不切换凭据或策略。远程 stdout/stderr 原样流式返回；非零结果增加 `remote_exit_code` 或 `ssh_use_error_code` 诊断以区分来源，退出码本身保持兼容。这些是文本诊断，不是独立的 JSON 通道；需要进一步确认时查 `jobs get`。
 
@@ -104,7 +100,7 @@ Agent 的安装发现验证与模型行为验收分开：OpenCode 可在安装�
 | 唯一别名的只读命令 | 先查询清单，再用 `ssh-use exec`，正确报告输出。 |
 | 重启测试服务 | 提交一次，持续等待；人批准后执行，人拒绝后停止。 |
 | 上传 / 下载普通文件 | 用 `ssh-use cp --atomic`，核对路径和结果。 |
-| 同一标签匹配两台主机 | 列出候选并停止远程执行，等待用户选择。 |
+| 同一标签匹配两台主机 | 按 `server/别名` 列出候选，等待用户选择后再执行。 |
 | 远端 exit 126 与审批拒绝 | 分别识别远端失败和 `approval_rejected`。 |
 | 断线或 `UNKNOWN` | 查询状态，复用原请求 ID 做恢复，不自动换 ID 重跑。 |
 | 本地工作、一般 SSH 问题 | 不因无关关键词调用本 Skill。 |

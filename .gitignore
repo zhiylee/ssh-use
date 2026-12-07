@@ -3,6 +3,9 @@
 *.test
 coverage.out
 
+# macOS Finder metadata
+.DS_Store
+
 # Deployment credentials and persistent state
 .env
 /deploy/state/

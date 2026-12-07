@@ -29,19 +29,6 @@ func TestDefaultConfig(t *testing.T) {
 	}
 }
 
-func TestParsedBooleanSettingsAreIndependent(t *testing.T) {
-	cfg, err := Parse([]byte("tui:\n  focus_pending: false\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.TUI.FocusPending == nil || *cfg.TUI.FocusPending {
-		t.Fatalf("focus_pending=%v", cfg.TUI.FocusPending)
-	}
-	if !cfg.AuditEnabled() || !cfg.RedactSecrets() || !cfg.BuiltinRulesEnabled() {
-		t.Fatalf("unrelated booleans changed: audit=%v redact=%v builtin=%v", cfg.AuditEnabled(), cfg.RedactSecrets(), cfg.BuiltinRulesEnabled())
-	}
-}
-
 func TestLoadMissingUsesDefaults(t *testing.T) {
 	t.Setenv("SSH_USE_CONFIG_PATH", filepath.Join(t.TempDir(), "missing.yaml"))
 	cfg, err := Load()
@@ -100,13 +87,10 @@ approval:
 	if host.User != "ubuntu" || host.Port != 22 || host.Key != key {
 		t.Fatalf("resolved host = %#v", host)
 	}
-	unknown, err := cfg.ResolveHost("example.com")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := cfg.ResolveHost("example.com"); err == nil {
+		t.Fatal("unregistered host resolved")
 	}
-	if unknown.Addr != "example.com" {
-		t.Fatalf("unknown host fallback = %#v", unknown)
-	}
+
 }
 
 func TestSaveAndReload(t *testing.T) {
@@ -224,8 +208,8 @@ func TestApplyDefaultsFillsAllZeroValues(t *testing.T) {
 	if cfg.Audit.Enabled == nil || cfg.Audit.StoreOutput != "summary" || cfg.Audit.MaxOutputBytes == 0 || cfg.Audit.RetentionDays == 0 || cfg.Audit.RedactSecrets == nil {
 		t.Fatalf("audit=%#v", cfg.Audit)
 	}
-	if cfg.Approval.Timeout.Duration == 0 || !slices.Equal(cfg.Approval.ConfirmRisks, []string{"high", "critical"}) || cfg.TUI.Theme != "dark" || cfg.TUI.FocusPending == nil {
-		t.Fatalf("approval/tui=%#v %#v", cfg.Approval, cfg.TUI)
+	if cfg.Approval.Timeout.Duration == 0 || !slices.Equal(cfg.Approval.ConfirmRisks, []string{"high", "critical"}) {
+		t.Fatalf("approval=%#v", cfg.Approval)
 	}
 }
 

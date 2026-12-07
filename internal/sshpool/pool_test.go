@@ -326,6 +326,11 @@ type sshFixture struct {
 
 func newSSHFixture(t *testing.T) sshFixture {
 	t.Helper()
+	return newSSHFixtureWithHandler(t, handleTestSSHConn)
+}
+
+func newSSHFixtureWithHandler(t *testing.T, handleConn func(net.Conn, *ssh.ServerConfig)) sshFixture {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	sshDir := filepath.Join(dir, ".ssh")
@@ -373,7 +378,7 @@ func newSSHFixture(t *testing.T) sshFixture {
 		return nil, errors.New("unauthorized")
 	}}
 	serverConfig.AddHostKey(serverSigner)
-	go serveTestSSH(listener, serverConfig)
+	go serveTestSSH(listener, serverConfig, handleConn)
 
 	addr, portText, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
@@ -394,13 +399,13 @@ func newSSHFixture(t *testing.T) sshFixture {
 	return sshFixture{host: host}
 }
 
-func serveTestSSH(listener net.Listener, cfg *ssh.ServerConfig) {
+func serveTestSSH(listener net.Listener, cfg *ssh.ServerConfig, handleConn func(net.Conn, *ssh.ServerConfig)) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		go handleTestSSHConn(conn, cfg)
+		go handleConn(conn, cfg)
 	}
 }
 

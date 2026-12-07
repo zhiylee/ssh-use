@@ -19,11 +19,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Gateway_Request_FullMethodName     = "/sshuse.v2.Gateway/Request"
-	Gateway_SubmitJob_FullMethodName   = "/sshuse.v2.Gateway/SubmitJob"
-	Gateway_WatchJob_FullMethodName    = "/sshuse.v2.Gateway/WatchJob"
-	Gateway_WatchEvents_FullMethodName = "/sshuse.v2.Gateway/WatchEvents"
-	Gateway_Transfer_FullMethodName    = "/sshuse.v2.Gateway/Transfer"
+	Gateway_Request_FullMethodName     = "/sshuse.v3.Gateway/Request"
+	Gateway_SubmitJob_FullMethodName   = "/sshuse.v3.Gateway/SubmitJob"
+	Gateway_WatchJob_FullMethodName    = "/sshuse.v3.Gateway/WatchJob"
+	Gateway_WatchEvents_FullMethodName = "/sshuse.v3.Gateway/WatchEvents"
+	Gateway_Transfer_FullMethodName    = "/sshuse.v3.Gateway/Transfer"
 )
 
 // GatewayClient is the client API for Gateway service.
@@ -246,7 +246,7 @@ type Gateway_TransferServer = grpc.BidiStreamingServer[Message, Message]
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var Gateway_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "sshuse.v2.Gateway",
+	ServiceName: "sshuse.v3.Gateway",
 	HandlerType: (*GatewayServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{

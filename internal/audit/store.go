@@ -91,15 +91,15 @@ CREATE TABLE IF NOT EXISTS requests (
 		return err
 	}
 
-	// Preserve audit history when opening a database from before the rename.
-	var legacyColumns int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('commands') WHERE name = 'agent_ssh_error_code'`).Scan(&legacyColumns); err != nil {
+	var columns int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('commands') WHERE name = 'ssh_use_error_code'`).Scan(&columns); err != nil {
 		return err
 	}
-	if legacyColumns > 0 {
-		_, err = s.db.ExecContext(ctx, `ALTER TABLE commands RENAME COLUMN agent_ssh_error_code TO ssh_use_error_code`)
+	if columns != 1 {
+		return fmt.Errorf("unsupported audit schema; automatic legacy conversion is not supported")
 	}
-	return err
+	return nil
+
 }
 
 func (s *Store) Save(ctx context.Context, rec model.CommandRecord) error {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -519,7 +518,7 @@ func (p *Pool) get(ctx context.Context, hostName string, host config.Host) (*poo
 
 	client, err := dial(ctx, host, keyData)
 	if err != nil {
-		return nil, err
+		return nil, transferError(ctx, err)
 	}
 	pc := &pooledConn{client: client, hostName: hostName, host: host, connectedAt: time.Now(), lastUsed: time.Now()}
 
@@ -560,22 +559,7 @@ func dial(ctx context.Context, host config.Host, keyData []byte) (*ssh.Client, e
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         host.ConnectTimeout,
 	}
-	addr := fmt.Sprintf("%s:%d", host.Addr, host.Port)
-	dialer := net.Dialer{Timeout: host.ConnectTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	if host.ConnectTimeout > 0 {
-		_ = conn.SetDeadline(time.Now().Add(host.ConnectTimeout))
-	}
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return ssh.NewClient(c, chans, reqs), nil
+	return dialWithRetry(ctx, host, sshConfig)
 }
 
 func knownHostCallback() (ssh.HostKeyCallback, error) {

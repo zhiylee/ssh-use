@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path"
 	"sort"
@@ -36,16 +35,15 @@ type Server struct {
 	audit            *audit.Store
 	pool             commandExecutor
 
-	mu          sync.Mutex
-	commands    map[string]*commandState
-	order       []string
-	subscribers map[chan protocol.Message]struct{}
-	hostQueues  map[string]*hostQueue
-	paused      bool
-	resumeCh    chan struct{}
-	revision    atomic.Uint64
-	remote      bool
-	events      *messageJournal
+	mu         sync.Mutex
+	commands   map[string]*commandState
+	order      []string
+	hostQueues map[string]*hostQueue
+	paused     bool
+	resumeCh   chan struct{}
+	revision   atomic.Uint64
+	watchers   atomic.Int64
+	events     *messageJournal
 }
 
 type commandExecutor interface {
@@ -83,20 +81,6 @@ type limitedBuffer struct {
 
 var errConfigChanged = errors.New("config changed while reloading")
 
-func Run(ctx context.Context) error {
-	unlock, err := lockInstance()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	server, err := newServer()
-	if err != nil {
-		return err
-	}
-	defer server.audit.Close()
-	return server.listen(ctx)
-}
-
 func newServer() (*Server, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -118,85 +102,10 @@ func newServer() (*Server, error) {
 		audit:            store,
 		pool:             sshpool.New(),
 		commands:         map[string]*commandState{},
-		subscribers:      map[chan protocol.Message]struct{}{},
 		hostQueues:       map[string]*hostQueue{},
 		resumeCh:         make(chan struct{}),
 	}
 	return server, nil
-}
-
-func (s *Server) listen(ctx context.Context) error {
-	if err := os.MkdirAll(paths.RuntimeDir(), 0o700); err != nil {
-		return err
-	}
-	socketPath := paths.SocketPath()
-	if conn, err := net.DialTimeout("unix", socketPath, 200*time.Millisecond); err == nil {
-		_ = conn.Close()
-		return fmt.Errorf("daemon already running at %s", socketPath)
-	}
-	_ = os.Remove(socketPath)
-
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	defer os.Remove(socketPath)
-	_ = os.Chmod(socketPath, 0o600)
-	return serverLoop(ctx, listener, s, s.handleConn)
-}
-
-func serverLoop(ctx context.Context, listener net.Listener, s *Server, handler func(context.Context, net.Conn)) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var background sync.WaitGroup
-	background.Add(3)
-	go func() { defer background.Done(); s.idleReaper(ctx) }()
-	go func() { defer background.Done(); s.auditRetention(ctx) }()
-	go func() { defer background.Done(); s.watchConfig(ctx, 250*time.Millisecond) }()
-	var mu sync.Mutex
-	conns := map[net.Conn]bool{}
-	var wg sync.WaitGroup
-	shutdown := make(chan struct{})
-	go func() {
-		defer close(shutdown)
-		<-ctx.Done()
-		listener.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		for conn := range conns {
-			conn.Close()
-		}
-	}()
-	defer func() { cancel(); <-shutdown; wg.Wait(); background.Wait(); s.pool.CloseAllIdle() }()
-
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			default:
-				return err
-			}
-		}
-		mu.Lock()
-		if ctx.Err() != nil {
-			mu.Unlock()
-			conn.Close()
-			return nil
-		}
-		conns[conn] = true
-		mu.Unlock()
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { conn.Close(); mu.Lock(); delete(conns, conn); mu.Unlock() }()
-			if ctx.Err() == nil {
-				handler(ctx, conn)
-			}
-		}()
-	}
 }
 
 func (s *Server) currentConfig() (*config.Config, *policy.Engine) {
@@ -229,9 +138,6 @@ func runtimeSettings(cfg *config.Config, engine *policy.Engine, generation uint6
 		AuditRetentionDays:  cfg.Audit.RetentionDays,
 		RedactSecrets:       cfg.RedactSecrets(),
 		ConfirmRisks:        append([]string{}, cfg.Approval.ConfirmRisks...),
-		Theme:               cfg.TUI.Theme,
-		FocusPending:        cfg.TUI.FocusPending != nil && *cfg.TUI.FocusPending,
-		BellOnPending:       cfg.TUI.BellOnPending,
 	}
 }
 
@@ -386,32 +292,7 @@ func (s *Server) watchConfig(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
-	dec := protocol.NewDecoder(conn)
-	enc := protocol.NewEncoder(conn)
-
-	var msg protocol.Message
-	if err := dec.Decode(&msg); err != nil {
-		return
-	}
-	s.dispatch(ctx, conn, enc, dec, msg)
-}
-
-func (s *Server) dispatch(ctx context.Context, conn net.Conn, enc *protocol.Encoder, dec *protocol.Decoder, msg protocol.Message) {
-	switch msg.Type {
-	case "exec":
-		s.handleExec(ctx, enc, msg)
-	case "file.transfer":
-		s.handleTransfer(ctx, conn, enc, dec, msg)
-	case "subscribe_events":
-		s.handleSubscribe(conn, enc)
-	default:
-		_ = enc.Encode(s.request(ctx, msg))
-	}
-}
-
-// request is the transport-independent control service shared by local and RPC clients.
+// request is the shared control service behind every Gateway connection.
 func (s *Server) request(ctx context.Context, msg protocol.Message) protocol.Message {
 	switch msg.Type {
 	case "ping":
@@ -461,7 +342,7 @@ func (s *Server) request(ctx context.Context, msg protocol.Message) protocol.Mes
 	}
 }
 
-func (s *Server) handleTransfer(parent context.Context, conn protocol.Connection, enc *protocol.Encoder, dec *protocol.Decoder, req protocol.Message) {
+func (s *Server) handleTransfer(parent context.Context, conn protocol.DeadlineCloser, enc *protocol.Encoder, dec *protocol.Decoder, req protocol.Message) {
 	if req.Host == "" || req.LocalPath == "" || req.RemotePath == "" {
 		_ = enc.Encode(protocol.Message{Type: "error", Error: "host, local path, and remote path are required", SSHUseErrorCode: "protocol_error"})
 		return
@@ -481,7 +362,7 @@ func (s *Server) handleTransfer(parent context.Context, conn protocol.Connection
 	}
 
 	runtimeCfg, policyEngine := s.currentConfig()
-	hostCfg, err := s.resolveHost(runtimeCfg, req.Host)
+	hostCfg, err := runtimeCfg.ResolveHost(req.Host)
 	if err != nil {
 		_ = enc.Encode(protocol.Message{Type: "error", Error: err.Error(), SSHUseErrorCode: "config_error"})
 		return
@@ -525,7 +406,7 @@ func (s *Server) handleTransfer(parent context.Context, conn protocol.Connection
 	}
 	_ = safeEncode(protocol.Message{Type: "command.created", ID: id, Record: cloneRecordPtr(state)})
 	s.broadcast(protocol.Message{Type: "command.created", ID: id, Record: cloneRecordPtr(state)})
-	if err := s.save(state); err != nil && s.remote {
+	if err := s.save(state); err != nil {
 		s.finalSSHUseError(safeEncode, state, model.StatusFailed, "audit_failed", "could not persist task; execution was not started")
 		return
 	}
@@ -551,7 +432,7 @@ func (s *Server) handleTransfer(parent context.Context, conn protocol.Connection
 	}
 	defer release()
 
-	if s.remote && s.configChanged(runtimeCfg) {
+	if s.configChanged(runtimeCfg) {
 		s.finalSSHUseError(safeEncode, state, model.StatusBlocked, "config_changed", "configuration changed while waiting; submit again for evaluation")
 		return
 	}
@@ -705,10 +586,7 @@ func (r *transferChunkReader) Read(data []byte) (int, error) {
 			if msg.Seq != r.nextSeq+1 {
 				return 0, fmt.Errorf("transfer chunk sequence %d, expected %d", msg.Seq, r.nextSeq+1)
 			}
-			chunk, err := protocol.DecodeData(msg)
-			if err != nil {
-				return 0, fmt.Errorf("decode transfer chunk: %w", err)
-			}
+			chunk := msg.Payload
 			r.nextSeq = msg.Seq
 			r.received += int64(len(chunk))
 			if len(chunk) == 0 {
@@ -781,14 +659,14 @@ func (s *Server) handleExec(parent context.Context, enc *protocol.Encoder, req p
 	}
 
 	runtimeCfg, policyEngine := s.currentConfig()
-	hostCfg, err := s.resolveHost(runtimeCfg, req.Host)
+	hostCfg, err := runtimeCfg.ResolveHost(req.Host)
 	if err != nil {
 		_ = enc.Encode(protocol.Message{Type: "error", Error: err.Error(), SSHUseErrorCode: "config_error"})
 		return
 	}
 
 	id := s.newID()
-	if s.remote && req.ID != "" {
+	if req.ID != "" {
 		id = req.ID
 	}
 	decision := policyEngine.Evaluate(req.Command)
@@ -825,7 +703,7 @@ func (s *Server) handleExec(parent context.Context, enc *protocol.Encoder, req p
 		defer writeMu.Unlock()
 		return enc.Encode(msg)
 	}
-	if err := s.save(state); err != nil && s.remote {
+	if err := s.save(state); err != nil {
 		s.finalSSHUseError(safeEncode, state, model.StatusFailed, "audit_failed", "could not persist task; execution was not started")
 		return
 	}
@@ -855,7 +733,7 @@ func (s *Server) handleExec(parent context.Context, enc *protocol.Encoder, req p
 	}
 	defer release()
 
-	if s.remote && s.configChanged(runtimeCfg) {
+	if s.configChanged(runtimeCfg) {
 		s.finalSSHUseError(safeEncode, state, model.StatusBlocked, "config_changed", "configuration changed while waiting; submit again for evaluation")
 		return
 	}
@@ -882,7 +760,7 @@ func (s *Server) handleExec(parent context.Context, enc *protocol.Encoder, req p
 			stdoutBuf.Append(part)
 			s.updateOutput(state, stdoutBuf, nil)
 			_ = safeEncode(protocol.Chunk("stdout_chunk", id, stdoutSeq.Add(1), part))
-			s.broadcast(protocol.Message{Type: "command.stdout", ID: id, Data: string(part), Record: cloneRecordPtr(state)})
+			s.broadcast(protocol.Message{Type: "command.stdout", ID: id, Payload: part, Record: cloneRecordPtr(state)})
 
 		}
 	}
@@ -895,7 +773,7 @@ func (s *Server) handleExec(parent context.Context, enc *protocol.Encoder, req p
 			stderrBuf.Append(part)
 			s.updateOutput(state, nil, stderrBuf)
 			_ = safeEncode(protocol.Chunk("stderr_chunk", id, stderrSeq.Add(1), part))
-			s.broadcast(protocol.Message{Type: "command.stderr", ID: id, Data: string(part), Record: cloneRecordPtr(state)})
+			s.broadcast(protocol.Message{Type: "command.stderr", ID: id, Payload: part, Record: cloneRecordPtr(state)})
 
 		}
 	}
@@ -1007,7 +885,7 @@ func (s *Server) waitApproval(ctx context.Context, encode func(protocol.Message)
 			}
 		case <-ticker.C:
 			s.mu.Lock()
-			tuiConnected := len(s.subscribers) > 0
+			tuiConnected := s.watchers.Load() > 0
 			s.mu.Unlock()
 			_ = encode(protocol.Message{Type: "approval.heartbeat", ID: state.record.ID, Elapsed: time.Since(started).Round(time.Second).String(), TUIConnected: tuiConnected})
 		case <-timeout.C:
@@ -1232,75 +1110,25 @@ func (s *Server) policyRules(commands []model.CommandRecord, policyEngine *polic
 	return views
 }
 
-func (s *Server) handleSubscribe(conn net.Conn, enc *protocol.Encoder) {
-	ch := make(chan protocol.Message, 100)
-	s.mu.Lock()
-	s.subscribers[ch] = struct{}{}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.subscribers, ch)
-		s.mu.Unlock()
-		close(ch)
-	}()
-
-	closed := make(chan struct{})
-	go func() { _, _ = io.Copy(io.Discard, conn); close(closed) }()
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-	if err := enc.Encode(s.snapshot()); err != nil {
-		return
-	}
-	for {
-		select {
-		case <-closed:
-			return
-		case msg := <-ch:
-			if err := enc.Encode(msg); err != nil {
-				return
-			}
-		case <-ticker.C:
-			if err := enc.Encode(s.snapshot()); err != nil {
-				return
-			}
-		}
-	}
-}
-
 func (s *Server) configChanged(previous *config.Config) bool {
 	current, _ := s.currentConfig()
 	return configRevision(current) != configRevision(previous)
 }
 
-func (s *Server) resolveHost(cfg *config.Config, name string) (config.Host, error) {
-	if s.remote {
-		if _, ok := cfg.Hosts[name]; !ok {
-			return config.Host{}, fmt.Errorf("unknown registered host %q", name)
-		}
-	}
-	return cfg.ResolveHost(name)
-}
-
 func (s *Server) broadcast(msg protocol.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.remote && msg.Record != nil {
+	if msg.Record != nil {
 		record := *msg.Record
 		previewRecord(&record)
 		msg.Record = &record
 		if msg.Type == "command.stdout" || msg.Type == "command.stderr" {
-			msg.Data = ""
+			msg.Payload = nil
 		}
 	}
 	msg.Revision = s.revision.Add(1)
 	if s.events != nil {
 		s.events.publish(msg)
-	}
-	for ch := range s.subscribers {
-		select {
-		case ch <- msg:
-		default:
-		}
 	}
 }
 

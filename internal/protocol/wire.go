@@ -256,9 +256,6 @@ func ToWireRuntimeSettings(v *RuntimeSettings) *rpcpb.RuntimeSettings {
 	p.AuditRetentionDays = int64(v.AuditRetentionDays)
 	p.RedactSecrets = v.RedactSecrets
 	p.ConfirmRisks = v.ConfirmRisks
-	p.Theme = v.Theme
-	p.FocusPending = v.FocusPending
-	p.BellOnPending = v.BellOnPending
 	return p
 }
 func FromWireRuntimeSettings(p *rpcpb.RuntimeSettings) *RuntimeSettings {
@@ -274,9 +271,6 @@ func FromWireRuntimeSettings(p *rpcpb.RuntimeSettings) *RuntimeSettings {
 	v.AuditRetentionDays = int(p.AuditRetentionDays)
 	v.RedactSecrets = p.RedactSecrets
 	v.ConfirmRisks = p.ConfirmRisks
-	v.Theme = p.Theme
-	v.FocusPending = p.FocusPending
-	v.BellOnPending = p.BellOnPending
 	return v
 }
 func ToWireMessage(v *Message) *rpcpb.Message {
@@ -285,7 +279,6 @@ func ToWireMessage(v *Message) *rpcpb.Message {
 	}
 	p := &rpcpb.Message{}
 	p.Cursor = v.Cursor
-	p.Version = int64(v.Version)
 	p.ConfigRevision = v.ConfigRevision
 	p.HostConfig = ToWireHost(v.HostConfig)
 	p.HostPatch = ToWireHostPatch(v.HostPatch)
@@ -304,11 +297,7 @@ func ToWireMessage(v *Message) *rpcpb.Message {
 	p.Source = v.Source
 	p.Cwd = v.CWD
 	p.ClientPid = int64(v.ClientPID)
-	if v.Payload != nil {
-		p.Data = v.Payload
-	} else {
-		p.Data = []byte(v.Data)
-	}
+	p.Data = v.Payload
 	p.Seq = v.Seq
 	p.Status = v.Status
 	p.RemoteExitCode = wireInt(v.RemoteExitCode)
@@ -350,7 +339,6 @@ func FromWireMessage(p *rpcpb.Message) *Message {
 	}
 	v := &Message{}
 	v.Cursor = p.Cursor
-	v.Version = int(p.Version)
 	v.ConfigRevision = p.ConfigRevision
 	v.HostConfig = FromWireHost(p.HostConfig)
 	v.HostPatch = FromWireHostPatch(p.HostPatch)
@@ -371,11 +359,7 @@ func FromWireMessage(p *rpcpb.Message) *Message {
 	v.Source = p.Source
 	v.CWD = p.Cwd
 	v.ClientPID = int(p.ClientPid)
-	if p.Type == "stdout_chunk" || p.Type == "stderr_chunk" || p.Type == "transfer.chunk" {
-		v.Payload = p.Data
-	} else {
-		v.Data = string(p.Data)
-	}
+	v.Payload = p.Data
 	v.Seq = p.Seq
 	v.Status = p.Status
 	v.RemoteExitCode = domainInt(p.RemoteExitCode)

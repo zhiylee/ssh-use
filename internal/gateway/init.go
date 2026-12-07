@@ -1,4 +1,4 @@
-package remote
+package gateway
 
 import (
 	"crypto/ecdsa"
@@ -16,12 +16,55 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/zhiylee/ssh-use/internal/paths"
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
 // Init writes a private, self-contained server directory and two portable client
 // bundles. Existing directories are refused so credentials cannot be overwritten.
 func Init(dir, host, port string) error {
+	return initCredentials(dir, host, net.JoinHostPort(host, port))
+}
+
+// EnsureLocal initializes the same credential bundles used by any other server.
+// A lock and atomic directory rename keep concurrent first-use clients safe.
+func EnsureLocal() error {
+	dir := paths.LocalServerDir()
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	if _, err := os.Stat(dir); err == nil {
+		_, err = LoadAuth(filepath.Join(dir, "auth.yaml"))
+		return err
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".local-server-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	bundle := filepath.Join(tmp, "credentials")
+	if err := initCredentials(bundle, "localhost", "unix://"+paths.SocketPath()); err != nil {
+		return err
+	}
+	return os.Rename(bundle, dir)
+}
+
+func initCredentials(dir, host, endpoint string) error {
+	if err := ValidateEndpoint(endpoint); err != nil {
+		return err
+	}
 	if host == "" {
 		return fmt.Errorf("--host is required")
 	}
@@ -69,7 +112,7 @@ func Init(dir, host, port string) error {
 		if err := os.Mkdir(bundle, 0700); err != nil {
 			return err
 		}
-		cfg, err := yaml.Marshal(ClientConfig{Endpoint: net.JoinHostPort(host, port), CAFile: "ca.pem", TokenFile: "token"})
+		cfg, err := yaml.Marshal(ClientConfig{Endpoint: endpoint, CAFile: "ca.pem", TokenFile: "token"})
 		if err != nil {
 			return err
 		}

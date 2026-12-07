@@ -10,8 +10,8 @@ import (
 	"syscall"
 
 	"github.com/zhiylee/ssh-use/internal/daemon"
+	"github.com/zhiylee/ssh-use/internal/gateway"
 	"github.com/zhiylee/ssh-use/internal/paths"
-	"github.com/zhiylee/ssh-use/internal/remote"
 )
 
 func RunServer(args []string) int {
@@ -40,7 +40,7 @@ func RunServer(args []string) int {
 			fmt.Fprintln(stderr, "ssh-use: server init requires --dir (a new directory)")
 			return 2
 		}
-		if err := remote.Init(*dir, *host, *port); err != nil {
+		if err := gateway.Init(*dir, *host, *port); err != nil {
 			fmt.Fprintf(stderr, "ssh-use: initialize server: %v\n", err)
 			return 1
 		}
@@ -61,7 +61,7 @@ func RunServer(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintf(stderr, "ssh-use: serving gRPC/TLS on %s; SSH configuration: %s\n", *listen, paths.ConfigPath())
-	if err := daemon.RunRemote(ctx, daemon.RemoteOptions{Listen: *listen, CertFile: paths.ExpandHome(*cert), KeyFile: paths.ExpandHome(*key), AuthFile: paths.ExpandHome(*auth)}); err != nil {
+	if err := daemon.Run(ctx, daemon.Options{Listen: *listen, CertFile: paths.ExpandHome(*cert), KeyFile: paths.ExpandHome(*key), AuthFile: paths.ExpandHome(*auth)}); err != nil {
 		fmt.Fprintf(stderr, "ssh-use server: %v\n", err)
 		return 1
 	}
@@ -82,7 +82,7 @@ func runServerClient(args []string) int {
 	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 || *dir == "" {
 		return 2
 	}
-	if err := remote.EditClient(paths.ExpandHome(*dir), args[1], *role, paths.ExpandHome(*out), *endpoint, args[0] == "remove"); err != nil {
+	if err := gateway.EditClient(paths.ExpandHome(*dir), args[1], *role, paths.ExpandHome(*out), *endpoint, args[0] == "remove"); err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 		return 1
 	}

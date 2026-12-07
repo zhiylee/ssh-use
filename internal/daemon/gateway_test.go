@@ -17,22 +17,22 @@ import (
 
 	"github.com/zhiylee/ssh-use/internal/audit"
 	"github.com/zhiylee/ssh-use/internal/config"
+	"github.com/zhiylee/ssh-use/internal/gateway"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
-	"github.com/zhiylee/ssh-use/internal/remote"
 	"github.com/zhiylee/ssh-use/internal/sshpool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-type remoteExecutor struct {
+type gatewayExecutor struct {
 	fakeExecutor
 	calls   atomic.Int64
 	started chan struct{}
 	release chan struct{}
 }
 
-func (f *remoteExecutor) Execute(ctx context.Context, opts sshpool.ExecOptions) (sshpool.ExecResult, error) {
+func (f *gatewayExecutor) Execute(ctx context.Context, opts sshpool.ExecOptions) (sshpool.ExecResult, error) {
 	f.calls.Add(1)
 	if f.started != nil {
 		close(f.started)
@@ -49,15 +49,18 @@ func (f *remoteExecutor) Execute(ctx context.Context, opts sshpool.ExecOptions) 
 	return sshpool.ExecResult{RemoteExitCode: &code}, fmt.Errorf("exit 7")
 }
 
-type remoteFixture struct {
+type gatewayFixture struct {
 	s            *Server
-	executor     *remoteExecutor
+	executor     *gatewayExecutor
 	dir          string
-	admin, agent remote.ClientConfig
+	admin, agent gateway.ClientConfig
 	listener     *trackingListener
 }
 
-func newRemoteFixture(t *testing.T, setup ...func(*Server)) *remoteFixture {
+func newGatewayFixture(t *testing.T, setup ...func(*Server)) *gatewayFixture {
+	return newGatewayFixtureOn(t, "tcp", setup...)
+}
+func newGatewayFixtureOn(t *testing.T, network string, setup ...func(*Server)) *gatewayFixture {
 	t.Helper()
 	s := newTestServer(t)
 	t.Setenv("SSH_USE_DATA_DIR", t.TempDir())
@@ -67,8 +70,7 @@ func newRemoteFixture(t *testing.T, setup ...func(*Server)) *remoteFixture {
 	}
 	t.Cleanup(func() { store.Close() })
 	s.audit = store
-	s.remote = true
-	fake := &remoteExecutor{}
+	fake := &gatewayExecutor{}
 	s.pool = fake
 	for _, configure := range setup {
 		configure(s)
@@ -78,14 +80,27 @@ func newRemoteFixture(t *testing.T, setup ...func(*Server)) *remoteFixture {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "server")
-	if err := remote.Init(dir, "127.0.0.1", "7443"); err != nil {
+	host := "127.0.0.1"
+	if network == "unix" {
+		host = "localhost"
+	}
+	if err := gateway.Init(dir, host, "7443"); err != nil {
 		t.Fatal(err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	address := "127.0.0.1:0"
+	if network == "unix" {
+		runtimeDir, err := os.MkdirTemp("", "su-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+		address = filepath.Join(runtimeDir, "server.sock")
+	}
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,15 +122,19 @@ func newRemoteFixture(t *testing.T, setup ...func(*Server)) *remoteFixture {
 			t.Error("server did not stop")
 		}
 	})
-	client := func(role string) remote.ClientConfig {
-		return remote.ClientConfig{Endpoint: listener.Addr().String(), CAFile: filepath.Join(dir, role, "ca.pem"), TokenFile: filepath.Join(dir, role, "token")}
+	client := func(role string) gateway.ClientConfig {
+		endpoint := listener.Addr().String()
+		if network == "unix" {
+			endpoint = "unix://" + endpoint
+		}
+		return gateway.ClientConfig{Endpoint: endpoint, CAFile: filepath.Join(dir, role, "ca.pem"), TokenFile: filepath.Join(dir, role, "token")}
 	}
-	return &remoteFixture{s: s, executor: fake, dir: dir, admin: client("admin"), agent: client("agent"), listener: tracked}
+	return &gatewayFixture{s: s, executor: fake, dir: dir, admin: client("admin"), agent: client("agent"), listener: tracked}
 }
 
-func remoteConnect(t *testing.T, cfg remote.ClientConfig) (protocol.Connection, *protocol.Encoder, *protocol.Decoder) {
+func gatewayConnect(t *testing.T, cfg gateway.ClientConfig) (protocol.Connection, *protocol.Encoder, *protocol.Decoder) {
 	t.Helper()
-	conn, err := remote.Dial(cfg)
+	conn, err := gateway.Dial(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +142,9 @@ func remoteConnect(t *testing.T, cfg remote.ClientConfig) (protocol.Connection, 
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	return conn, protocol.NewEncoder(conn), protocol.NewDecoder(conn)
 }
-func remoteRequest(t *testing.T, cfg remote.ClientConfig, req protocol.Message) protocol.Message {
+func gatewayRequest(t *testing.T, cfg gateway.ClientConfig, req protocol.Message) protocol.Message {
 	t.Helper()
-	conn, enc, dec := remoteConnect(t, cfg)
+	conn, enc, dec := gatewayConnect(t, cfg)
 	defer conn.Close()
 	if err := enc.Encode(req); err != nil {
 		t.Fatal(err)
@@ -137,30 +156,30 @@ func remoteRequest(t *testing.T, cfg remote.ClientConfig, req protocol.Message) 
 	return resp
 }
 
-func TestRemoteHostCRUDPermissionsAndPersistence(t *testing.T) {
-	f := newRemoteFixture(t)
-	list := remoteRequest(t, f.admin, protocol.Message{Type: "hosts.list"})
+func TestGatewayHostCRUDPermissionsAndPersistence(t *testing.T) {
+	f := newGatewayFixture(t)
+	list := gatewayRequest(t, f.admin, protocol.Message{Type: "hosts.list"})
 	if !list.OK || len(list.Hosts) != 1 {
 		t.Fatalf("list: %#v", list)
 	}
 	add := protocol.Message{Type: "hosts.add", Host: "prod", ConfigRevision: list.ConfigRevision, HostConfig: &config.Host{Addr: "192.0.2.10", Tags: []string{"prod"}}}
-	if got := remoteRequest(t, f.agent, add); got.SSHUseErrorCode != "forbidden" {
+	if got := gatewayRequest(t, f.agent, add); got.SSHUseErrorCode != "forbidden" {
 		t.Fatalf("agent write: %#v", got)
 	}
-	if got := remoteRequest(t, f.admin, add); !got.OK {
+	if got := gatewayRequest(t, f.admin, add); !got.OK {
 		t.Fatalf("add: %#v", got)
 	}
 	add.Host = "other"
-	if got := remoteRequest(t, f.admin, add); got.SSHUseErrorCode != "config_conflict" {
+	if got := gatewayRequest(t, f.admin, add); got.SSHUseErrorCode != "config_conflict" {
 		t.Fatalf("stale write: %#v", got)
 	}
-	get := remoteRequest(t, f.agent, protocol.Message{Type: "hosts.get", Host: "prod"})
+	get := gatewayRequest(t, f.agent, protocol.Message{Type: "hosts.get", Host: "prod"})
 	if !get.OK || get.HostConfig.Addr != "192.0.2.10" {
 		t.Fatalf("get: %#v", get)
 	}
 	addr := "192.0.2.11"
 	tags := []string{}
-	update := remoteRequest(t, f.admin, protocol.Message{Type: "hosts.update", Host: "prod", ConfigRevision: get.ConfigRevision, HostPatch: &protocol.HostPatch{Addr: &addr, Tags: &tags}})
+	update := gatewayRequest(t, f.admin, protocol.Message{Type: "hosts.update", Host: "prod", ConfigRevision: get.ConfigRevision, HostPatch: &protocol.HostPatch{Addr: &addr, Tags: &tags}})
 	if !update.OK {
 		t.Fatalf("update: %#v", update)
 	}
@@ -168,18 +187,18 @@ func TestRemoteHostCRUDPermissionsAndPersistence(t *testing.T) {
 	if err != nil || cfg.Hosts["prod"].Addr != addr || len(cfg.Hosts["prod"].Tags) != 0 {
 		t.Fatalf("persisted: %#v %v", cfg, err)
 	}
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "hosts.delete", Host: "prod", ConfigRevision: update.ConfigRevision}); !got.OK {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "hosts.delete", Host: "prod", ConfigRevision: update.ConfigRevision}); !got.OK {
 		t.Fatalf("delete: %#v", got)
 	}
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "exec", Host: "prod", Command: "uptime", RequestID: "deleted"}); got.SSHUseErrorCode != "host_not_found" {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "exec", Host: "prod", Command: "uptime", RequestID: "deleted"}); got.SSHUseErrorCode != "host_not_found" {
 		t.Fatalf("deleted host executed: %#v", got)
 	}
 	for _, kind := range []string{"approval.decide", "policy.set_mode", "daemon.emergency_stop", "snapshot"} {
-		if got := remoteRequest(t, f.agent, protocol.Message{Type: kind}); got.SSHUseErrorCode != "forbidden" {
+		if got := gatewayRequest(t, f.agent, protocol.Message{Type: kind}); got.SSHUseErrorCode != "forbidden" {
 			t.Fatalf("agent %s: %#v", kind, got)
 		}
 	}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "subscribe_events"}); err != nil {
 		t.Fatal(err)
@@ -190,9 +209,9 @@ func TestRemoteHostCRUDPermissionsAndPersistence(t *testing.T) {
 	}
 }
 
-func TestRemoteExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
-	f := newRemoteFixture(t)
-	conn, enc, dec := remoteConnect(t, f.agent)
+func TestGatewayExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
+	f := newGatewayFixture(t)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	req := protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "once", Source: "forged-admin"}
 	if err := enc.Encode(req); err != nil {
@@ -209,7 +228,7 @@ func TestRemoteExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
 			id = msg.ID
 		}
 		if msg.Type == "stdout_chunk" {
-			data, _ := protocol.DecodeData(msg)
+			data := msg.Payload
 			output.Write(data)
 		}
 		if msg.Type == "final" {
@@ -222,7 +241,7 @@ func TestRemoteExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
 	if output.String() != "remote output\n" {
 		t.Fatal(output.String())
 	}
-	dup := remoteRequest(t, f.agent, req)
+	dup := gatewayRequest(t, f.agent, req)
 	if !dup.OK || dup.ID != id || f.executor.calls.Load() != 1 {
 		t.Fatalf("duplicate: %#v calls=%d", dup, f.executor.calls.Load())
 	}
@@ -230,10 +249,10 @@ func TestRemoteExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
 		t.Fatalf("forged source: %#v", dup.Record)
 	}
 	req.Command = "whoami"
-	if got := remoteRequest(t, f.agent, req); got.SSHUseErrorCode != "request_conflict" {
+	if got := gatewayRequest(t, f.agent, req); got.SSHUseErrorCode != "request_conflict" {
 		t.Fatalf("reused ID: %#v", got)
 	}
-	get := remoteRequest(t, f.agent, protocol.Message{Type: "command.get", ID: id})
+	get := gatewayRequest(t, f.agent, protocol.Message{Type: "command.get", ID: id})
 	if !get.OK || get.Record.Status != model.StatusFailed {
 		t.Fatalf("get: %#v", get)
 	}
@@ -243,16 +262,16 @@ func TestRemoteExecStreamsDeduplicatesAndKeepsIdentity(t *testing.T) {
 	f.s.order = nil
 	f.s.mu.Unlock()
 	req.Command = "uptime"
-	if got := remoteRequest(t, f.agent, req); !got.OK || got.ID != id || f.executor.calls.Load() != 1 {
+	if got := gatewayRequest(t, f.agent, req); !got.OK || got.ID != id || f.executor.calls.Load() != 1 {
 		t.Fatalf("persisted duplicate: %#v", got)
 	}
 }
 
-func TestRemoteDisconnectDoesNotCancelExecution(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayDisconnectDoesNotCancelExecution(t *testing.T) {
+	f := newGatewayFixture(t)
 	f.executor.started = make(chan struct{})
 	f.executor.release = make(chan struct{})
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	_ = enc.Encode(protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "disconnect"})
 	var created protocol.Message
 	if err := dec.Decode(&created); err != nil {
@@ -266,17 +285,17 @@ func TestRemoteDisconnectDoesNotCancelExecution(t *testing.T) {
 	conn.Close()
 	close(f.executor.release)
 	waitFor(t, func() bool {
-		info := remoteRequest(t, f.agent, protocol.Message{Type: "command.get", ID: created.ID})
+		info := gatewayRequest(t, f.agent, protocol.Message{Type: "command.get", ID: created.ID})
 		return info.Record != nil && info.Record.Status == model.StatusFailed
 	})
 }
 
-func TestRemoteApprovalFromAnotherConnection(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayApprovalFromAnotherConnection(t *testing.T) {
+	f := newGatewayFixture(t)
 	if err := f.s.setPolicyMode(config.ModeApproval); err != nil {
 		t.Fatal(err)
 	}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	_ = enc.Encode(protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "approve"})
 	id := ""
@@ -290,13 +309,13 @@ func TestRemoteApprovalFromAnotherConnection(t *testing.T) {
 			break
 		}
 	}
-	if got := remoteRequest(t, f.agent, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); got.OK {
+	if got := gatewayRequest(t, f.agent, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); got.OK {
 		t.Fatal("agent approved own task")
 	}
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); !got.OK {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); !got.OK {
 		t.Fatalf("admin approve: %#v", got)
 	}
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); got.OK {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); got.OK {
 		t.Fatal("second approval accepted")
 	}
 	for {
@@ -313,12 +332,12 @@ func TestRemoteApprovalFromAnotherConnection(t *testing.T) {
 	}
 }
 
-func TestRemoteUploadStreamsMultipleFrames(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayUploadStreamsMultipleFrames(t *testing.T) {
+	f := newGatewayFixture(t)
 	if err := f.s.setPolicyMode(config.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	data := bytes.Repeat([]byte{0, 1, 255, 4}, 400000) // total exceeds the per-frame bound
 	sum := sha256.Sum256(data)
@@ -356,12 +375,12 @@ func TestRemoteUploadStreamsMultipleFrames(t *testing.T) {
 	}
 }
 
-func TestRemoteTLSAndRevocation(t *testing.T) {
-	f := newRemoteFixture(t)
-	check := func(cfg remote.ClientConfig) {
+func TestGatewayTLSAndRevocation(t *testing.T) {
+	f := newGatewayFixture(t)
+	check := func(cfg gateway.ClientConfig) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if _, err := remote.Request(ctx, cfg, protocol.Message{Type: "ping"}); err == nil {
+		if _, err := gateway.Request(ctx, cfg, protocol.Message{Type: "ping"}); err == nil {
 			t.Fatal("invalid TLS trust or token accepted")
 		}
 	}
@@ -379,11 +398,11 @@ func TestRemoteTLSAndRevocation(t *testing.T) {
 }
 
 func TestApprovalConfigChangeDoesNotExecuteOldTarget(t *testing.T) {
-	f := newRemoteFixture(t)
+	f := newGatewayFixture(t)
 	if err := f.s.setPolicyMode(config.ModeApproval); err != nil {
 		t.Fatal(err)
 	}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	_ = enc.Encode(protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "changed-config"})
 	id := ""
@@ -397,12 +416,12 @@ func TestApprovalConfigChangeDoesNotExecuteOldTarget(t *testing.T) {
 			break
 		}
 	}
-	get := remoteRequest(t, f.admin, protocol.Message{Type: "hosts.get", Host: "h"})
+	get := gatewayRequest(t, f.admin, protocol.Message{Type: "hosts.get", Host: "h"})
 	addr := "192.0.2.100"
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "hosts.update", Host: "h", ConfigRevision: get.ConfigRevision, HostPatch: &protocol.HostPatch{Addr: &addr}}); !got.OK {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "hosts.update", Host: "h", ConfigRevision: get.ConfigRevision, HostPatch: &protocol.HostPatch{Addr: &addr}}); !got.OK {
 		t.Fatal(got)
 	}
-	if got := remoteRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); !got.OK {
+	if got := gatewayRequest(t, f.admin, protocol.Message{Type: "approval.decide", ID: id, Decision: "approve"}); !got.OK {
 		t.Fatal(got)
 	}
 	for {
@@ -467,9 +486,9 @@ func (l *trackingListener) disconnect() {
 	}
 	l.connections = nil
 }
-func TestRemoteMultiplexesAndRevokesExistingChannel(t *testing.T) {
-	f := newRemoteFixture(t)
-	conn, enc, dec := remoteConnect(t, f.admin)
+func TestGatewayMultiplexesAndRevokesExistingChannel(t *testing.T) {
+	f := newGatewayFixture(t)
+	conn, enc, dec := gatewayConnect(t, f.admin)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "subscribe_events"}); err != nil {
 		t.Fatal(err)
@@ -480,7 +499,7 @@ func TestRemoteMultiplexesAndRevokesExistingChannel(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		reply, err := remote.Request(ctx, f.admin, protocol.Message{Type: "hosts.list"})
+		reply, err := gateway.Request(ctx, f.admin, protocol.Message{Type: "hosts.list"})
 		cancel()
 		if err != nil || !reply.OK {
 			t.Fatalf("multiplexed request: %#v %v", reply, err)
@@ -494,13 +513,13 @@ func TestRemoteMultiplexesAndRevokesExistingChannel(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := remote.Request(ctx, f.admin, protocol.Message{Type: "hosts.list"}); status.Code(err) != codes.Unauthenticated {
+	if _, err := gateway.Request(ctx, f.admin, protocol.Message{Type: "hosts.list"}); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("revoked token on existing channel: %v", err)
 	}
 }
-func TestRemoteEventSubscriptionReconnectsWithCursor(t *testing.T) {
-	f := newRemoteFixture(t)
-	conn, enc, dec := remoteConnect(t, f.admin)
+func TestGatewayEventSubscriptionReconnectsWithCursor(t *testing.T) {
+	f := newGatewayFixture(t)
+	conn, enc, dec := gatewayConnect(t, f.admin)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "subscribe_events"}); err != nil {
 		t.Fatal(err)
@@ -534,14 +553,14 @@ func TestRemoteEventSubscriptionReconnectsWithCursor(t *testing.T) {
 		t.Fatal("subscription did not reconnect")
 	}
 }
-func TestRemoteEventCursorGapRefreshesSnapshot(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayEventCursorGapRefreshesSnapshot(t *testing.T) {
+	f := newGatewayFixture(t)
 	// Wait for RPC initialization before publishing.
-	_ = remoteRequest(t, f.admin, protocol.Message{Type: "ping"})
+	_ = gatewayRequest(t, f.admin, protocol.Message{Type: "ping"})
 	for i := 0; i < 1050; i++ {
 		f.s.broadcast(protocol.Message{Type: "connection.updated"})
 	}
-	conn, enc, dec := remoteConnect(t, f.admin)
+	conn, enc, dec := gatewayConnect(t, f.admin)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "subscribe_events", Cursor: 1}); err != nil {
 		t.Fatal(err)
@@ -551,14 +570,14 @@ func TestRemoteEventCursorGapRefreshesSnapshot(t *testing.T) {
 		t.Fatalf("cursor gap: %#v %v", m, err)
 	}
 }
-func TestRemoteBinaryDownloadWaitsForCommit(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayBinaryDownloadWaitsForCommit(t *testing.T) {
+	f := newGatewayFixture(t)
 	if err := f.s.setPolicyMode(config.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	data := bytes.Repeat([]byte{0, 255, 128, 10}, 400000)
 	f.executor.stdout = data
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "file.transfer", Host: "h", Direction: "download", LocalPath: "/client/file", RemotePath: "/remote/file"}); err != nil {
 		t.Fatal(err)
@@ -572,7 +591,7 @@ func TestRemoteBinaryDownloadWaitsForCommit(t *testing.T) {
 		}
 		switch m.Type {
 		case "transfer.chunk":
-			if m.Encoding != "" || len(m.Payload) > protocol.ChunkSize || m.Seq != seq+1 {
+			if len(m.Payload) > protocol.ChunkSize || m.Seq != seq+1 {
 				t.Fatalf("binary frame: %#v", m)
 			}
 			seq = m.Seq
@@ -593,11 +612,11 @@ func TestRemoteBinaryDownloadWaitsForCommit(t *testing.T) {
 		}
 	}
 }
-func TestRemoteBinaryOutputPreservesArbitraryBytes(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayBinaryOutputPreservesArbitraryBytes(t *testing.T) {
+	f := newGatewayFixture(t)
 	data := bytes.Repeat([]byte{0, 255, 128, 10}, 60000)
 	f.s.pool = &fakeExecutor{stdout: data}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "binary"}); err != nil {
 		t.Fatal(err)
@@ -609,7 +628,7 @@ func TestRemoteBinaryOutputPreservesArbitraryBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if m.Type == "stdout_chunk" {
-			if m.Encoding != "" || len(m.Payload) > protocol.ChunkSize {
+			if len(m.Payload) > protocol.ChunkSize {
 				t.Fatal("output was encoded as text or oversized")
 			}
 			got.Write(m.Payload)
@@ -623,11 +642,11 @@ func TestRemoteBinaryOutputPreservesArbitraryBytes(t *testing.T) {
 	}
 }
 
-func TestRemoteJobWatcherResumesWithoutExecutingAgain(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayJobWatcherResumesWithoutExecutingAgain(t *testing.T) {
+	f := newGatewayFixture(t)
 	f.executor.started = make(chan struct{})
 	f.executor.release = make(chan struct{})
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "exec", Host: "h", Command: "uptime", RequestID: "resume"}); err != nil {
 		t.Fatal(err)
@@ -664,14 +683,14 @@ func TestRemoteJobWatcherResumesWithoutExecutingAgain(t *testing.T) {
 	}
 }
 func TestConcurrentRemoteSubmissionsAcceptOnce(t *testing.T) {
-	f := newRemoteFixture(t)
+	f := newGatewayFixture(t)
 	var wg sync.WaitGroup
 	errors := make(chan error, 12)
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := remote.Dial(f.agent)
+			conn, err := gateway.Dial(f.agent)
 			if err != nil {
 				errors <- err
 				return
@@ -704,12 +723,12 @@ func TestConcurrentRemoteSubmissionsAcceptOnce(t *testing.T) {
 	}
 }
 
-func TestRemoteRejectsOversizedBinaryChunk(t *testing.T) {
-	f := newRemoteFixture(t)
+func TestGatewayRejectsOversizedBinaryChunk(t *testing.T) {
+	f := newGatewayFixture(t)
 	if err := f.s.setPolicyMode(config.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	conn, enc, dec := remoteConnect(t, f.agent)
+	conn, enc, dec := gatewayConnect(t, f.agent)
 	defer conn.Close()
 	if err := enc.Encode(protocol.Message{Type: "file.transfer", Host: "h", Direction: "upload", LocalPath: "/client/file", RemotePath: "/remote/file", Size: -1}); err != nil {
 		t.Fatal(err)

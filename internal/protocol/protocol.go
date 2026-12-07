@@ -1,9 +1,6 @@
 package protocol
 
 import (
-	"bufio"
-	"encoding/base64"
-	"encoding/json"
 	"io"
 	"time"
 
@@ -15,28 +12,29 @@ const ChunkSize = 128 * 1024
 const MaxRequestSize = 1024 * 1024
 const MaxMessageSize = 8 * 1024 * 1024
 
-// Connection is a logical message exchange, not necessarily a byte socket.
-// Local connections are Unix sockets; remote connections are gRPC calls.
-type Connection interface {
+// DeadlineCloser controls a stream without owning its task.
+type DeadlineCloser interface {
 	io.Closer
 	SetDeadline(time.Time) error
 }
 
-type messageSender interface{ Send(Message) error }
-type messageReceiver interface{ Receive() (Message, error) }
+// Connection is a gRPC message session, over either a Unix socket or TCP/TLS.
+type Connection interface {
+	DeadlineCloser
+	Send(Message) error
+	Receive() (Message, error)
+}
 
 type Encoder struct{ encode func(Message) error }
 
 func (e *Encoder) Encode(v Message) error { return e.encode(v) }
 
-type Decoder struct{ decode func(any) error }
+type Decoder struct{ decode func(*Message) error }
 
-func (d *Decoder) Decode(v any) error { return d.decode(v) }
+func (d *Decoder) Decode(v *Message) error { return d.decode(v) }
 
 type Message struct {
 	Cursor          uint64                   `json:"cursor,omitempty"`
-	Version         int                      `json:"version,omitempty"`
-	Token           string                   `json:"token,omitempty"`
 	ConfigRevision  string                   `json:"config_revision,omitempty"`
 	HostConfig      *config.Host             `json:"host_config,omitempty"`
 	HostPatch       *HostPatch               `json:"host_patch,omitempty"`
@@ -50,9 +48,7 @@ type Message struct {
 	Source          string                   `json:"source,omitempty"`
 	CWD             string                   `json:"cwd,omitempty"`
 	ClientPID       int                      `json:"client_pid,omitempty"`
-	Data            string                   `json:"data,omitempty"`
 	Payload         []byte                   `json:"-"`
-	Encoding        string                   `json:"encoding,omitempty"`
 	Seq             int64                    `json:"seq,omitempty"`
 	Status          string                   `json:"status,omitempty"`
 	RemoteExitCode  *int                     `json:"remote_exit_code,omitempty"`
@@ -100,56 +96,22 @@ type RuntimeSettings struct {
 	AuditRetentionDays  int      `json:"audit_retention_days"`
 	RedactSecrets       bool     `json:"redact_secrets"`
 	ConfirmRisks        []string `json:"confirm_risks"`
-	Theme               string   `json:"theme"`
-	FocusPending        bool     `json:"focus_pending"`
-	BellOnPending       bool     `json:"bell_on_pending"`
 }
 
-func NewEncoder(w any) *Encoder {
-	if sender, ok := w.(messageSender); ok {
-		return &Encoder{encode: sender.Send}
-	}
-	enc := json.NewEncoder(w.(io.Writer))
-	return NewMessageEncoder(func(v Message) error {
-		if v.Payload != nil {
-			v.Data = base64.StdEncoding.EncodeToString(v.Payload)
-			v.Encoding = "base64"
-			v.Payload = nil
-		}
-		return enc.Encode(v)
-	})
+func NewEncoder(sender interface{ Send(Message) error }) *Encoder {
+	return NewMessageEncoder(sender.Send)
 }
-
-func NewDecoder(r any) *Decoder {
-	if receiver, ok := r.(messageReceiver); ok {
-		return NewMessageDecoder(receiver.Receive)
-	}
-	return &Decoder{decode: json.NewDecoder(r.(io.Reader)).Decode}
+func NewDecoder(receiver interface{ Receive() (Message, error) }) *Decoder {
+	return NewMessageDecoder(receiver.Receive)
 }
-
 func NewMessageEncoder(send func(Message) error) *Encoder { return &Encoder{encode: send} }
 func NewMessageDecoder(receive func() (Message, error)) *Decoder {
-	return &Decoder{decode: func(v any) error {
+	return &Decoder{decode: func(v *Message) error {
 		msg, err := receive()
 		if err == nil {
-			*v.(*Message) = msg
+			*v = msg
 		}
 		return err
-	}}
-}
-
-// Bound each incoming network frame, not the total stream (uploads may be large).
-func NewBoundedDecoder(r io.Reader, maxFrame int) *Decoder {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 4096), maxFrame)
-	return &Decoder{decode: func(v any) error {
-		if scanner.Scan() {
-			return json.Unmarshal(scanner.Bytes(), v)
-		}
-		if err := scanner.Err(); err != nil {
-			return err
-		}
-		return io.EOF
 	}}
 }
 
@@ -160,14 +122,4 @@ func Chunk(kind, id string, seq int64, data []byte) Message {
 		Seq:     seq,
 		Payload: append([]byte{}, data...),
 	}
-}
-
-func DecodeData(msg Message) ([]byte, error) {
-	if msg.Payload != nil {
-		return msg.Payload, nil
-	}
-	if msg.Encoding == "base64" {
-		return base64.StdEncoding.DecodeString(msg.Data)
-	}
-	return []byte(msg.Data), nil
 }

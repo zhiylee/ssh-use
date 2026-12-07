@@ -1,4 +1,4 @@
-package remote
+package gateway
 
 import (
 	"context"
@@ -70,6 +70,11 @@ func rpcClient(cfg ClientConfig) (rpcpb.GatewayClient, error) {
 		return rpcpb.NewGatewayClient(conn), nil
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	target := "passthrough:///" + cfg.Endpoint
+	if strings.HasPrefix(cfg.Endpoint, "unix://") {
+		target = cfg.Endpoint
+		tlsConfig.ServerName = "localhost"
+	}
 	if cfg.CAFile != "" {
 		roots := x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(pem) {
@@ -77,7 +82,7 @@ func rpcClient(cfg ClientConfig) (rpcpb.GatewayClient, error) {
 		}
 		tlsConfig.RootCAs = roots
 	}
-	conn, err := grpc.NewClient("passthrough:///"+cfg.Endpoint,
+	conn, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), grpc.WithPerRPCCredentials(tokenCredentials{cfg.TokenFile}),
 		grpc.WithDisableRetry(), grpc.WithDisableServiceConfig(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(protocol.MaxMessageSize), grpc.MaxCallSendMsgSize(protocol.MaxRequestSize)),

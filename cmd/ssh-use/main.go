@@ -5,22 +5,25 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/zhiylee/ssh-use/internal/cli"
 	"github.com/zhiylee/ssh-use/internal/daemon"
-	"github.com/zhiylee/ssh-use/internal/remote"
+	"github.com/zhiylee/ssh-use/internal/gateway"
 	uiterm "github.com/zhiylee/ssh-use/internal/tui"
 )
 
 var (
-	runExecFn   = cli.RunExec
-	runCopyFn   = cli.RunCopy
-	runTUIFn    = uiterm.Run
-	runDaemonFn = daemon.Run
-	runServerFn = cli.RunServer
-	runHostsFn  = cli.RunHosts
-	runJobsFn   = cli.RunJobs
-	runSkillFn  = cli.RunSkill
+	runExecFn    = cli.RunExec
+	runCopyFn    = cli.RunCopy
+	runTUIFn     = uiterm.Run
+	runDaemonFn  = daemon.RunLocal
+	runServerFn  = cli.RunServer
+	runServersFn = cli.RunServers
+	runHostsFn   = cli.RunHosts
+	runJobsFn    = cli.RunJobs
+	runSkillFn   = cli.RunSkill
 )
 
 func main() {
@@ -28,7 +31,7 @@ func main() {
 }
 
 func run(args []string, stderr io.Writer) int {
-	defer remote.CloseClients()
+	defer gateway.CloseClients()
 	if len(args) < 1 {
 		usage(stderr)
 		return 2
@@ -39,6 +42,8 @@ func run(args []string, stderr io.Writer) int {
 		return runSkillFn(args[1:])
 	case "server":
 		return runServerFn(args[1:])
+	case "servers":
+		return runServersFn(args[1:])
 	case "hosts", "host":
 		return runHostsFn(args[1:])
 	case "jobs":
@@ -53,7 +58,9 @@ func run(args []string, stderr io.Writer) int {
 	case "tui":
 		return runTUIFn(args[1:])
 	case "daemon":
-		if err := runDaemonFn(context.Background()); err != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runDaemonFn(ctx); err != nil {
 			fmt.Fprintf(stderr, "ssh-use daemon: %v\n", err)
 			return 1
 		}
@@ -67,6 +74,8 @@ func run(args []string, stderr io.Writer) int {
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  ssh-use exec [--request-id <id>] <host> -- <command>")
+	fmt.Fprintln(w, "  ssh-use servers <list|add|remove> [name] [options]")
+	fmt.Fprintln(w, "  exec, cp, hosts, jobs and tui accept --server <name>")
 	fmt.Fprintln(w, "  ssh-use cp [--atomic] <source> <destination>")
 	fmt.Fprintln(w, "  ssh-use tui [--safe]")
 	fmt.Fprintln(w, "  ssh-use hosts <list|get|add|update|delete> [name] [options]")

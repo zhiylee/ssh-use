@@ -2,11 +2,13 @@
 
 ## Discovery and prerequisites
 
-`ssh-use hosts list --json` returns a response with `type: "hosts"`, `ok: true`, `config_revision`, and `hosts` (an object keyed by alias; omitted when empty). A host has `addr`, `user`, `port`, `key`, and `tags`; empty user/key or port=0 inherits execution-service defaults. These are configured values, not resolved defaults or a connectivity/credential check. `hosts get <alias> --json` returns `host_config` for one alias. Both queries may start/connect to the local daemon or contact the gateway, but do not initiate target SSH connections. The raw output can include a private-key **path**; never expose or save that field.
+`ssh-use hosts list --json` returns an array of `{server, result, error?}` entries. `result` contains `type: "hosts"`, `ok`, a per-server `config_revision`, and `hosts` keyed by registered alias. A partial failure preserves successful entries and exits nonzero; do not assume a host is unique from an incomplete inventory. `hosts get --server <name> <alias> --json` returns one `{server, result}` envelope with `result.host_config`.
 
-No `doctor`, config-diagnostics, recursive-copy, interactive-shell/PTY, CLI-approval, or `jobs cancel` command is available. `jobs list` is administrator-only in gateway mode; an agent uses `jobs get <job-id>` for its own identity's jobs. Querying `jobs get` is read-only and does not attach to the live output stream.
+Host fields are configured `addr`, `user`, `port`, `key`, and `tags`; empty user/key or port=0 inherits defaults on that server. Queries may start the managed local server but never establish target SSH sessions. The raw response includes private-key paths; never expose or save them.
 
-CLI installation and gateway/SSH credential setup are operator prerequisites. In gateway mode the client needs an agent-role client configuration; SSH keys and known_hosts reside on the execution service. `SSH_USE_SOURCE` labels local audit only; gateway identity comes from the authenticated token.
+Both local and remote servers require registered hosts and authenticated identities. CLI execution uses the registered agent bundle; TUI approval uses the separately registered admin bundle. Missing roles never fall back to another role. `SSH_USE_SERVERS_CONFIG` selects a registry; old single-endpoint environment variables and implicit client.yaml selection are removed. Do not change the operator's registry or credentials.
+
+`jobs list` aggregates the current identity's recent tasks per server. `jobs get --server <name> <job-id>` reads a saved record; it does not attach to live output. No doctor, recursive copy, interactive PTY, CLI approval or jobs cancel command is available.
 
 ## Results
 
@@ -25,7 +27,7 @@ CLI installation and gateway/SSH credential setup are operator prerequisites. In
 
 A remote program can also exit with 1, 2, 124, 125, 126, 130, or 255. Never classify solely by the number. Early CLI argument/config/transport failures may have no service error marker or job ID.
 
-`ssh-use jobs get <job-id>` returns the command record directly as JSON. Relevant fields are `id`, `host`, `status`, `remote_exit_code`, `ssh_use_error_code`, `error`, `stdout`, `stderr`, `stdout_truncated`, and `stderr_truncated`. Saved output is redacted and bounded; use truncation flags and do not treat it as a full recovered transcript.
+`ssh-use jobs get --server <name> <job-id>` returns `{server, result}` JSON with the record in `result.record`. Relevant fields are `id`, `host`, `status`, `remote_exit_code`, `ssh_use_error_code`, `error`, `stdout`, `stderr`, `stdout_truncated`, and `stderr_truncated`. Saved output is redacted and bounded; use truncation flags and do not treat it as a full recovered transcript.
 
 | Recorded status | Meaning |
 | --- | --- |
@@ -36,14 +38,14 @@ A remote program can also exit with 1, 2, 124, 125, 126, 130, or 255. Never clas
 | `TIMEOUT`, `CANCELLED` | Recorded timeout/cancellation; remote effects may exist. |
 | `UNKNOWN`, `CANCEL_FAILED` | Completion or cancellation is uncertain; verify before another mutation. |
 
-## Recovery in gateway mode
+## Recovery on any server
 
 Keep the original alias, command string, request ID, and gateway identity. A request ID is 1–128 characters; choose a unique value for each logical operation and do not reuse a tutorial's literal example ID.
 
 1. A temporary output-stream disconnection reconnects automatically with a cursor. Continue waiting on the original CLI process while it does so.
-2. If the CLI exits, retain the reported job ID and request ID. Query `jobs get <job-id>` when known. An accepted command continues during an ordinary network disconnect.
-3. If acceptance is uncertain, repeat only the identical `exec --request-id <original-id> <original-alias> -- '<original-command>'` against the same gateway identity. The gateway returns the existing job rather than running it again. A different command under that ID is rejected. This is a recovery lookup, not authorization for a new mutation.
+2. If the CLI exits, retain the reported job ID and request ID. Query `jobs get --server <name> <job-id>` when known. An accepted command continues during an ordinary network disconnect.
+3. If acceptance is uncertain, repeat only the identical `exec --server <name> --request-id <original-id> <original-alias> -- '<original-command>'` against the same gateway identity. The gateway returns the existing job rather than running it again. A different command under that ID is rejected. This is a recovery lookup, not authorization for a new mutation.
 4. A duplicate request does not reattach the original live output; it can return the existing job with a nonzero CLI status while the job is pending or its saved result is unknown. Inspect `jobs get`, and do not assign a fresh ID just to make the CLI return success.
 5. After service restart, unfinished tasks can become `UNKNOWN`; they are not resumed/re-executed. Verify the remote outcome and obtain a clear decision before a new attempt.
 
-Deduplication is gateway-only and does not promise exactly-once remote effects. Local daemon mode does not deduplicate `--request-id`; after uncertain delivery, inspect the job and remote state instead of replaying the command. File transfers have no request-ID recovery or automatic resume. After a failed transfer, check source/destination state before a deliberate new transfer; `--atomic` reduces partial destination replacement but does not make network failures a resumable transfer.
+Deduplication is identical on local and remote servers and does not promise exactly-once remote effects. Server identity is part of the task identity; never retry the same logical operation on a different server or under a different credential. File transfers have no request-ID recovery or automatic resume. After a failed transfer, check source/destination state before a deliberate new transfer; `--atomic` reduces partial destination replacement but does not make network failures a resumable transfer.

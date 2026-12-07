@@ -51,7 +51,7 @@ sudo chown 10001:10001 deploy/state/ssh/id_ed25519_ssh_use deploy/state/ssh/know
 编辑 `deploy/state/config/config.yaml` 可提前登记主机；也可启动后从管理客户端执行：
 
 ```bash
-ssh-use hosts add prod --addr 10.0.0.10 --user deploy \
+ssh-use hosts add --server office prod --addr 10.0.0.10 --user deploy \
   --key /home/ssh-use/.ssh/id_ed25519_ssh_use --tags prod,app
 ```
 
@@ -65,17 +65,19 @@ docker compose ps
 docker compose logs --tail=100 ssh-use
 ```
 
-将 `deploy/state/server/admin/` 完整复制到管理设备的 `~/.config/ssh-use/admin/`，将 `agent/` 完整复制到执行设备。在对应设备安装与服务端对应版本的 CLI 后：
+将 `deploy/state/server/admin/` 和 `agent/` 凭据包通过可信方式复制到对应设备。安装与服务端相同版本的 CLI，注册后连接：
 
 ```bash
-# 管理设备：自动选择 admin/client.yaml
+ssh-use servers add office \
+  --agent /path/office/agent/client.yaml \
+  --admin /path/office/admin/client.yaml
+ssh-use hosts list --server office
 ssh-use tui
-
-# 执行设备：选择 agent 配置，或将其配置为默认 client.yaml
-SSH_USE_CLIENT_CONFIG=/path/agent/client.yaml ssh-use hosts list
 ```
 
-`hosts list` 同时验证网络、TLS 信任和 token 认证；登记目标主机后，可运行 `ssh-use exec prod -- uptime` 验证 SSH 连通性。Agent 使用自己的客户端配置目录。普通 CLI 和 TUI 可分别使用 agent / admin 凭据；显式设置远程连接环境变量时，TUI 尊重该选择。
+执行设备只注册 `--agent`，管理设备按需注册 `--admin`，也可同时注册两种角色。CLI 不会自动切换角色或读取隐式默认 `client.yaml`。TUI 可同时审批本地及多个远程 server，缺失管理员配置的端会独立显示错误；其他端继续工作。
+
+`hosts list` 验证 TLS 和 token，不建立目标 SSH 连接；用 `ssh-use exec --server office prod -- uptime` 验证目标连通性。主机写操作使用该 server 的 admin 凭据，例如 `ssh-use hosts add --server office prod --addr 10.0.0.10 --user deploy --key /home/ssh-use/.ssh/id_ed25519_ssh_use`。
 
 ## 独立设备凭据
 
@@ -120,7 +122,7 @@ umask 077
 sudo tar -C . -czf - .env deploy/state > /path/ssh-use-backup.tar.gz
 ```
 
-备份包含私钥和客户端 token，应按凭据管理；建议使用绝对备份路径。停服后备份整个数据目录，保证数据库一致性。然后更新当前 checkout 的源码，在 `.env` 中设置新的 `SSH_USE_IMAGE` 版本标签，例如 `ssh-use:20261003`：
+备份包含私钥和客户端 token，应按凭据管理，建议使用绝对备份路径。停服后备份整个数据目录，保证数据库一致性。升级到 v3 时，先按下文准备配置，再更新当前 checkout 的源码并在 `.env` 中设置新的 `SSH_USE_IMAGE` 版本标签，例如 `ssh-use:20261003`。
 
 ```bash
 docker compose build --pull ssh-use
@@ -132,6 +134,6 @@ docker compose logs --tail=100 ssh-use
 
 `docker compose down` 保留这些宿主机目录。TLS 初始化证书有效期一年，更换证书后需要更新客户端信任文件并重启服务；修改 `auth.yaml` 无需重启即可影响新 RPC。
 
-## 远程协议 v2 升级
+## 统一协议 v3 升级
 
-新版客户端和服务端都使用 gRPC，旧版 TLS JSON Lines 远程协议不兼容。先更新镜像和各设备 CLI，再重新创建服务容器；配置、证书、token 和审计数据目录保留。升级会中断现有流，应先处理仍在运行的任务。不同进程之间不共享客户端连接，本地 daemon 模式继续兼容原 Unix socket 协议。
+首次启动 v3 之前，从 `deploy/state/config/config.yaml` 移出顶层 `tui` 配置块。服务端会拒绝包含该字段的配置。更新镜像和各设备的 CLI 后，沿用现有 ssh-use 审计库、证书和 token。按[客户端升级步骤](../README.md#远程通信与升级)清除旧连接变量、注册命名的 server，再将移出的界面设置保存到客户端 `servers.yaml`。

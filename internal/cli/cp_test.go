@@ -5,13 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/zhiylee/ssh-use/internal/protocol"
+	"github.com/zhiylee/ssh-use/internal/testutil"
 )
 
 func TestParseCopyArgs(t *testing.T) {
@@ -66,7 +66,7 @@ func TestParseCopyEndpointTreatsExplicitLocalPathAsLocal(t *testing.T) {
 
 func TestStreamUploadBinary(t *testing.T) {
 	data := append([]byte{0, 1, 2, 255}, bytes.Repeat([]byte("x"), 200000)...)
-	var wire bytes.Buffer
+	var wire testutil.Messages
 	if err := streamUpload(protocol.NewEncoder(&wire), "cmd", bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +82,7 @@ func TestStreamUploadBinary(t *testing.T) {
 			eof = msg
 			break
 		}
-		chunk, err := protocol.DecodeData(msg)
-		if err != nil {
-			t.Fatal(err)
-		}
+		chunk := msg.Payload
 		received = append(received, chunk...)
 	}
 	if !bytes.Equal(received, data) || eof.Bytes != int64(len(data)) || eof.Checksum != checksum(data) {
@@ -175,7 +172,7 @@ func TestRunCopyUpload(t *testing.T) {
 	restore := stubCLI(t, &out, &errOut)
 	defer restore()
 	connectFn = func() (protocol.Connection, error) {
-		clientConn, serverConn := net.Pipe()
+		clientConn, serverConn := testutil.Pipe()
 		go serveUploadProtocol(t, serverConn, data)
 		return clientConn, nil
 	}
@@ -193,7 +190,7 @@ func TestRunCopyDownload(t *testing.T) {
 	restore := stubCLI(t, &out, &errOut)
 	defer restore()
 	connectFn = func() (protocol.Connection, error) {
-		clientConn, serverConn := net.Pipe()
+		clientConn, serverConn := testutil.Pipe()
 		go serveDownloadProtocol(t, serverConn, data)
 		return clientConn, nil
 	}
@@ -210,7 +207,7 @@ func TestRunCopyDownloadToStdout(t *testing.T) {
 	restore := stubCLI(t, &out, &errOut)
 	defer restore()
 	connectFn = func() (protocol.Connection, error) {
-		clientConn, serverConn := net.Pipe()
+		clientConn, serverConn := testutil.Pipe()
 		go serveDownloadProtocol(t, serverConn, data)
 		return clientConn, nil
 	}
@@ -233,7 +230,7 @@ func TestRunCopyRefusalReportsOriginAndPreservesDestination(t *testing.T) {
 				t.Fatal(err)
 			}
 			connectFn = func() (protocol.Connection, error) {
-				clientConn, serverConn := net.Pipe()
+				clientConn, serverConn := testutil.Pipe()
 				go func() {
 					defer serverConn.Close()
 					var request protocol.Message
@@ -259,7 +256,7 @@ func TestRunCopyRefusalReportsOriginAndPreservesDestination(t *testing.T) {
 	}
 }
 
-func serveUploadProtocol(t *testing.T, conn net.Conn, want []byte) {
+func serveUploadProtocol(t *testing.T, conn protocol.Connection, want []byte) {
 	t.Helper()
 	defer conn.Close()
 	dec := protocol.NewDecoder(conn)
@@ -289,17 +286,13 @@ func serveUploadProtocol(t *testing.T, conn net.Conn, want []byte) {
 			}
 			break
 		}
-		chunk, err := protocol.DecodeData(msg)
-		if err != nil {
-			t.Error(err)
-			return
-		}
+		chunk := msg.Payload
 		got = append(got, chunk...)
 	}
 	_ = enc.Encode(protocol.Message{Type: "final", ID: "cmd", OK: true, Bytes: int64(len(want)), Checksum: checksum(want)})
 }
 
-func serveDownloadProtocol(t *testing.T, conn net.Conn, data []byte) {
+func serveDownloadProtocol(t *testing.T, conn protocol.Connection, data []byte) {
 	t.Helper()
 	defer conn.Close()
 	dec := protocol.NewDecoder(conn)
@@ -357,7 +350,7 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestStreamUploadSendsAbort(t *testing.T) {
-	var wire bytes.Buffer
+	var wire testutil.Messages
 	err := streamUpload(protocol.NewEncoder(&wire), "cmd", failingReader{})
 	if !errorsIsUnexpectedEOF(err) {
 		t.Fatalf("err=%v", err)

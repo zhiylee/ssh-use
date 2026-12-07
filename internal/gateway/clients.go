@@ -1,11 +1,10 @@
-package remote
+package gateway
 
 import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,8 +55,8 @@ func EditClient(dir, name, role, out, endpoint string, remove bool) error {
 		if role != "admin" && role != "agent" {
 			return fmt.Errorf("role must be admin or agent")
 		}
-		if _, _, err := net.SplitHostPort(endpoint); err != nil {
-			return fmt.Errorf("--endpoint must be host:port")
+		if err := ValidateEndpoint(endpoint); err != nil {
+			return err
 		}
 		if out == "" {
 			return fmt.Errorf("--out is required")

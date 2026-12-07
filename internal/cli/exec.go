@@ -9,26 +9,25 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/zhiylee/ssh-use/internal/client"
 	"github.com/zhiylee/ssh-use/internal/protocol"
 )
 
 var (
-	ensureDaemonFn            = client.EnsureDaemon
-	connectFn                 = client.Connect
-	stdout          io.Writer = os.Stdout
-	stderr          io.Writer = os.Stderr
-	getwdFn                   = os.Getwd
-	getenvFn                  = os.Getenv
-	getpidFn                  = os.Getpid
-	cancelRequestFn           = func(id string) {
-		_, _ = client.Request(context.Background(), protocol.Message{Type: "command.cancel", ID: id})
-	}
+	stdout   io.Writer = os.Stdout
+	stderr   io.Writer = os.Stderr
+	getwdFn            = os.Getwd
+	getpidFn           = os.Getpid
 )
 
 func RunExec(args []string) int {
+	args, serverName, err := serverArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 2
+	}
 	requestID := uuid.NewString()
 	if len(args) > 0 && args[0] == "--request-id" {
 		if len(args) < 3 || len(args[1]) == 0 || len(args[1]) > 128 {
@@ -43,13 +42,19 @@ func RunExec(args []string) int {
 		return 2
 	}
 	ctx := context.Background()
-	if err := ensureDaemonFn(ctx); err != nil {
+	manager, err := loadManagerFn("agent")
+	if err != nil {
 		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
 		return 1
 	}
-	conn, err := connectFn()
+	server, err := manager.Resolve(ctx, serverName, "host", host)
 	if err != nil {
-		fmt.Fprintf(stderr, "ssh-use: connect daemon: %v\n", err)
+		fmt.Fprintf(stderr, "ssh-use: %v\n", err)
+		return 1
+	}
+	conn, err := server.Connect(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "ssh-use: server %s: %v\n", server.Name(), err)
 		return 1
 	}
 	defer conn.Close()
@@ -68,7 +73,9 @@ func RunExec(args []string) int {
 		}
 		id, _ := commandID.Load().(string)
 		if id != "" {
-			cancelRequestFn(id)
+			cancelCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = server.Request(cancelCtx, protocol.Message{Type: "command.cancel", ID: id})
+			stop()
 		}
 		_ = conn.Close()
 	}()
@@ -76,23 +83,16 @@ func RunExec(args []string) int {
 	enc := protocol.NewEncoder(conn)
 	dec := protocol.NewDecoder(conn)
 	cwd, _ := getwdFn()
-	source := getenvFn("SSH_USE_SOURCE")
-	if source == "" {
-		source = "unknown"
-	}
 	if err := enc.Encode(protocol.Message{
 		Type:      "exec",
 		RequestID: requestID,
 		Host:      host,
 		Command:   command,
-		Source:    source,
 		CWD:       cwd,
 		ClientPID: getpidFn(),
 	}); err != nil {
 		fmt.Fprintf(stderr, "ssh-use: send request: %v\n", err)
-		if client.IsRemote() {
-			fmt.Fprintf(stderr, "ssh-use: request ID: %s; retry only with --request-id %s to avoid duplicate execution\n", requestID, requestID)
-		}
+		fmt.Fprintf(stderr, "ssh-use: server=%s request_id=%s; retry only on the same server with --request-id %s\n", server.Name(), requestID, requestID)
 		return 1
 	}
 
@@ -101,11 +101,9 @@ func RunExec(args []string) int {
 		if err := dec.Decode(&msg); err != nil {
 			fmt.Fprintf(stderr, "ssh-use: daemon connection closed: %v\n", err)
 			if id, _ := commandID.Load().(string); id != "" {
-				fmt.Fprintf(stderr, "ssh-use: inspect status with ssh-use jobs get %s\n", id)
+				fmt.Fprintf(stderr, "ssh-use: inspect status with ssh-use jobs get --server %s %s\n", server.Name(), id)
 			}
-			if client.IsRemote() {
-				fmt.Fprintf(stderr, "ssh-use: request ID: %s; retry only with --request-id %s to avoid duplicate execution\n", requestID, requestID)
-			}
+			fmt.Fprintf(stderr, "ssh-use: server=%s request_id=%s; retry only on the same server with --request-id %s\n", server.Name(), requestID, requestID)
 			return 1
 		}
 		if msg.ID != "" {
@@ -113,7 +111,7 @@ func RunExec(args []string) int {
 		}
 		switch msg.Type {
 		case "command":
-			fmt.Fprintf(stderr, "ssh-use: request already accepted as %s; inspect with ssh-use jobs get %s\n", msg.ID, msg.ID)
+			fmt.Fprintf(stderr, "ssh-use: request already accepted as %s; inspect with ssh-use jobs get --server %s %s\n", msg.ID, server.Name(), msg.ID)
 			if msg.Record != nil && msg.Record.SSHUseErrorCode != "" {
 				writeResultDiagnostic(msg.ID, 0, msg.Record.SSHUseErrorCode)
 				return exitCodeForSSHUseError(msg.Record.SSHUseErrorCode)
@@ -124,19 +122,9 @@ func RunExec(args []string) int {
 			}
 			return 1
 		case "stdout_chunk":
-			data, err := protocol.DecodeData(msg)
-			if err != nil {
-				fmt.Fprintf(stderr, "ssh-use: decode stdout chunk: %v\n", err)
-				return 1
-			}
-			_, _ = stdout.Write(data)
+			_, _ = stdout.Write(msg.Payload)
 		case "stderr_chunk":
-			data, err := protocol.DecodeData(msg)
-			if err != nil {
-				fmt.Fprintf(stderr, "ssh-use: decode stderr chunk: %v\n", err)
-				return 1
-			}
-			_, _ = stderr.Write(data)
+			_, _ = stderr.Write(msg.Payload)
 		case "command.created":
 			commandID.Store(msg.ID)
 		case "command.queued":

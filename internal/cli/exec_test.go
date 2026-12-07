@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net"
 	"strings"
 	"testing"
 
+	"github.com/zhiylee/ssh-use/internal/client"
 	"github.com/zhiylee/ssh-use/internal/model"
 	"github.com/zhiylee/ssh-use/internal/protocol"
+	"github.com/zhiylee/ssh-use/internal/testutil"
 )
 
 func TestParseExecArgsSingleString(t *testing.T) {
@@ -78,7 +79,7 @@ func TestRunExecStreamsAndReturnsRemoteExit(t *testing.T) {
 	restore := stubCLI(t, &out, &errOut)
 	defer restore()
 	connectFn = func() (protocol.Connection, error) {
-		clientConn, serverConn := net.Pipe()
+		clientConn, serverConn := testutil.Pipe()
 		go func() {
 			defer serverConn.Close()
 			dec := protocol.NewDecoder(serverConn)
@@ -128,7 +129,7 @@ func TestRunExecSSHUseErrors(t *testing.T) {
 			restore := stubCLI(t, &out, &errOut)
 			defer restore()
 			connectFn = func() (protocol.Connection, error) {
-				clientConn, serverConn := net.Pipe()
+				clientConn, serverConn := testutil.Pipe()
 				go func() {
 					defer serverConn.Close()
 					dec := protocol.NewDecoder(serverConn)
@@ -155,16 +156,10 @@ func TestRunExecSSHUseErrors(t *testing.T) {
 
 func TestRunExecSetupErrors(t *testing.T) {
 	var out, errOut bytes.Buffer
-	restore := stubCLI(t, &out, &errOut)
-	defer restore()
-	ensureDaemonFn = func(context.Context) error { return errors.New("daemon bad") }
-	if code := RunExec([]string{"prod", "--", "uptime"}); code != 1 {
-		t.Fatalf("ensure code=%d", code)
-	}
-	ensureDaemonFn = func(context.Context) error { return nil }
+	defer stubCLI(t, &out, &errOut)()
 	connectFn = func() (protocol.Connection, error) { return nil, errors.New("connect bad") }
 	if code := RunExec([]string{"prod", "--", "uptime"}); code != 1 {
-		t.Fatalf("connect code=%d", code)
+		t.Fatal(code)
 	}
 }
 
@@ -173,13 +168,13 @@ func TestRunExecDecodeErrors(t *testing.T) {
 	restore := stubCLI(t, &out, &errOut)
 	defer restore()
 	connectFn = func() (protocol.Connection, error) {
-		clientConn, serverConn := net.Pipe()
+		clientConn, serverConn := testutil.Pipe()
 		go func() {
 			defer serverConn.Close()
 			dec := protocol.NewDecoder(serverConn)
 			var req protocol.Message
 			_ = dec.Decode(&req)
-			_, _ = serverConn.Write([]byte(`{"type":"stdout_chunk","encoding":"base64","data":"!!!"}` + "\n"))
+			// The session closes after acceptance; the CLI must report an uncertain outcome.
 		}()
 		return clientConn, nil
 	}
@@ -188,32 +183,33 @@ func TestRunExecDecodeErrors(t *testing.T) {
 	}
 }
 
+var connectFn func() (protocol.Connection, error)
+var managementRequestFn func(context.Context, protocol.Message) (protocol.Message, error)
+
+type cliTestServer struct{}
+
+func (cliTestServer) Name() string                                         { return "test" }
+func (cliTestServer) Endpoint() string                                     { return "test:7443" }
+func (cliTestServer) Connect(context.Context) (protocol.Connection, error) { return connectFn() }
+func (cliTestServer) Request(ctx context.Context, m protocol.Message) (protocol.Message, error) {
+	return managementRequestFn(ctx, m)
+}
 func stubCLI(t *testing.T, out, errOut *bytes.Buffer) func() {
 	t.Helper()
-	origEnsure := ensureDaemonFn
-	origConnect := connectFn
-	origStdout := stdout
-	origStderr := stderr
-	origGetwd := getwdFn
-	origGetenv := getenvFn
-	origGetpid := getpidFn
-	origCancel := cancelRequestFn
-	ensureDaemonFn = func(context.Context) error { return nil }
+	oldLoad, oldConnect, oldRequest := loadManagerFn, connectFn, managementRequestFn
+	oldOut, oldErr, oldWD, oldPID := stdout, stderr, getwdFn, getpidFn
+	stdout, stderr = out, errOut
 	connectFn = func() (protocol.Connection, error) { return nil, errors.New("connect not stubbed") }
-	stdout = out
-	stderr = errOut
+	managementRequestFn = func(context.Context, protocol.Message) (protocol.Message, error) {
+		return protocol.Message{OK: true}, nil
+	}
+	loadManagerFn = func(string) (*client.Manager, error) {
+		return &client.Manager{Servers: []client.Server{cliTestServer{}}}, nil
+	}
 	getwdFn = func() (string, error) { return "/work", nil }
-	getenvFn = func(string) string { return "test" }
 	getpidFn = func() int { return 42 }
-	cancelRequestFn = func(string) {}
 	return func() {
-		ensureDaemonFn = origEnsure
-		connectFn = origConnect
-		stdout = origStdout
-		stderr = origStderr
-		getwdFn = origGetwd
-		getenvFn = origGetenv
-		getpidFn = origGetpid
-		cancelRequestFn = origCancel
+		loadManagerFn, connectFn, managementRequestFn = oldLoad, oldConnect, oldRequest
+		stdout, stderr, getwdFn, getpidFn = oldOut, oldErr, oldWD, oldPID
 	}
 }

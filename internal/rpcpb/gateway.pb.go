@@ -934,7 +934,6 @@ func (x *RuntimeSettings) GetBellOnPending() bool {
 type Message struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Cursor          uint64                 `protobuf:"varint,1,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	Version         int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
 	ConfigRevision  string                 `protobuf:"bytes,3,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
 	HostConfig      *Host                  `protobuf:"bytes,4,opt,name=host_config,json=hostConfig,proto3" json:"host_config,omitempty"`
 	HostPatch       *HostPatch             `protobuf:"bytes,5,opt,name=host_patch,json=hostPatch,proto3" json:"host_patch,omitempty"`
@@ -1013,13 +1012,6 @@ func (*Message) Descriptor() ([]byte, []int) {
 func (x *Message) GetCursor() uint64 {
 	if x != nil {
 		return x.Cursor
-	}
-	return 0
-}
-
-func (x *Message) GetVersion() int64 {
-	if x != nil {
-		return x.Version
 	}
 	return 0
 }
@@ -1315,7 +1307,7 @@ var File_internal_rpcpb_gateway_proto protoreflect.FileDescriptor
 
 const file_internal_rpcpb_gateway_proto_rawDesc = "" +
 	"\n" +
-	"\x1cinternal/rpcpb/gateway.proto\x12\tsshuse.v2\x1a\x1fgoogle/protobuf/timestamp.proto\"6\n" +
+	"\x1cinternal/rpcpb/gateway.proto\x12\tsshuse.v3\x1a\x1fgoogle/protobuf/timestamp.proto\"6\n" +
 	"\fWatchRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\x04R\x06cursor\"$\n" +
@@ -1333,7 +1325,7 @@ const file_internal_rpcpb_gateway_proto_rawDesc = "" +
 	"\x04user\x18\x02 \x01(\tH\x01R\x04user\x88\x01\x01\x12\x17\n" +
 	"\x04port\x18\x03 \x01(\x03H\x02R\x04port\x88\x01\x01\x12\x15\n" +
 	"\x03key\x18\x04 \x01(\tH\x03R\x03key\x88\x01\x01\x12)\n" +
-	"\x04tags\x18\x05 \x01(\v2\x15.sshuse.v2.StringListR\x04tagsB\a\n" +
+	"\x04tags\x18\x05 \x01(\v2\x15.sshuse.v3.StringListR\x04tagsB\a\n" +
 	"\x05_addrB\a\n" +
 	"\x05_userB\a\n" +
 	"\x05_portB\x06\n" +
@@ -1385,7 +1377,7 @@ const file_internal_rpcpb_gateway_proto_rawDesc = "" +
 	"\x0fapproval_status\x18\x1c \x01(\tR\x0eapprovalStatus\x12;\n" +
 	"\vapproved_at\x18\x1d \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"approvedAt\x12B\n" +
-	"\x0fpolicy_decision\x18\x1e \x01(\v2\x19.sshuse.v2.PolicyDecisionR\x0epolicyDecisionB\x13\n" +
+	"\x0fpolicy_decision\x18\x1e \x01(\v2\x19.sshuse.v3.PolicyDecisionR\x0epolicyDecisionB\x13\n" +
 	"\x11_remote_exit_code\"\xa6\x02\n" +
 	"\x10ConnectionStatus\x12\x12\n" +
 	"\x04host\x18\x01 \x01(\tR\x04host\x12\x16\n" +
@@ -1416,16 +1408,15 @@ const file_internal_rpcpb_gateway_proto_rawDesc = "" +
 	"\x05theme\x18\t \x01(\tR\x05theme\x12#\n" +
 	"\rfocus_pending\x18\n" +
 	" \x01(\bR\ffocusPending\x12&\n" +
-	"\x0fbell_on_pending\x18\v \x01(\bR\rbellOnPending\"\x87\f\n" +
+	"\x0fbell_on_pending\x18\v \x01(\bR\rbellOnPending\"\xf3\v\n" +
 	"\aMessage\x12\x16\n" +
-	"\x06cursor\x18\x01 \x01(\x04R\x06cursor\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x03R\aversion\x12'\n" +
+	"\x06cursor\x18\x01 \x01(\x04R\x06cursor\x12'\n" +
 	"\x0fconfig_revision\x18\x03 \x01(\tR\x0econfigRevision\x120\n" +
-	"\vhost_config\x18\x04 \x01(\v2\x0f.sshuse.v2.HostR\n" +
+	"\vhost_config\x18\x04 \x01(\v2\x0f.sshuse.v3.HostR\n" +
 	"hostConfig\x123\n" +
 	"\n" +
-	"host_patch\x18\x05 \x01(\v2\x14.sshuse.v2.HostPatchR\thostPatch\x123\n" +
-	"\x05hosts\x18\x06 \x03(\v2\x1d.sshuse.v2.Message.HostsEntryR\x05hosts\x12\x12\n" +
+	"host_patch\x18\x05 \x01(\v2\x14.sshuse.v3.HostPatchR\thostPatch\x123\n" +
+	"\x05hosts\x18\x06 \x03(\v2\x1d.sshuse.v3.Message.HostsEntryR\x05hosts\x12\x12\n" +
 	"\x04type\x18\a \x01(\tR\x04type\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\b \x01(\tR\trequestId\x12\x0e\n" +
@@ -1461,24 +1452,24 @@ const file_internal_rpcpb_gateway_proto_rawDesc = "" +
 	"\rtui_connected\x18\" \x01(\bR\ftuiConnected\x12\x18\n" +
 	"\aelapsed\x18# \x01(\tR\aelapsed\x12\x1a\n" +
 	"\bposition\x18$ \x01(\x03R\bposition\x120\n" +
-	"\x06record\x18% \x01(\v2\x18.sshuse.v2.CommandRecordR\x06record\x124\n" +
-	"\bcommands\x18& \x03(\v2\x18.sshuse.v2.CommandRecordR\bcommands\x12=\n" +
-	"\vconnections\x18' \x03(\v2\x1b.sshuse.v2.ConnectionStatusR\vconnections\x12<\n" +
-	"\fpolicy_rules\x18( \x03(\v2\x19.sshuse.v2.PolicyRuleViewR\vpolicyRules\x12\x1a\n" +
+	"\x06record\x18% \x01(\v2\x18.sshuse.v3.CommandRecordR\x06record\x124\n" +
+	"\bcommands\x18& \x03(\v2\x18.sshuse.v3.CommandRecordR\bcommands\x12=\n" +
+	"\vconnections\x18' \x03(\v2\x1b.sshuse.v3.ConnectionStatusR\vconnections\x12<\n" +
+	"\fpolicy_rules\x18( \x03(\v2\x19.sshuse.v3.PolicyRuleViewR\vpolicyRules\x12\x1a\n" +
 	"\brevision\x18) \x01(\x04R\brevision\x12B\n" +
-	"\x0fpolicy_decision\x18* \x01(\v2\x19.sshuse.v2.PolicyDecisionR\x0epolicyDecision\x12E\n" +
-	"\x10runtime_settings\x18+ \x01(\v2\x1a.sshuse.v2.RuntimeSettingsR\x0fruntimeSettings\x1aI\n" +
+	"\x0fpolicy_decision\x18* \x01(\v2\x19.sshuse.v3.PolicyDecisionR\x0epolicyDecision\x12E\n" +
+	"\x10runtime_settings\x18+ \x01(\v2\x1a.sshuse.v3.RuntimeSettingsR\x0fruntimeSettings\x1aI\n" +
 	"\n" +
 	"HostsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12%\n" +
-	"\x05value\x18\x02 \x01(\v2\x0f.sshuse.v2.HostR\x05value:\x028\x01B\x13\n" +
-	"\x11_remote_exit_code2\xa2\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x0f.sshuse.v3.HostR\x05value:\x028\x01B\x13\n" +
+	"\x11_remote_exit_codeJ\x04\b\x02\x10\x032\xa2\x02\n" +
 	"\aGateway\x121\n" +
-	"\aRequest\x12\x12.sshuse.v2.Message\x1a\x12.sshuse.v2.Message\x123\n" +
-	"\tSubmitJob\x12\x12.sshuse.v2.Message\x1a\x12.sshuse.v2.Message\x129\n" +
-	"\bWatchJob\x12\x17.sshuse.v2.WatchRequest\x1a\x12.sshuse.v2.Message0\x01\x12<\n" +
-	"\vWatchEvents\x12\x17.sshuse.v2.WatchRequest\x1a\x12.sshuse.v2.Message0\x01\x126\n" +
-	"\bTransfer\x12\x12.sshuse.v2.Message\x1a\x12.sshuse.v2.Message(\x010\x01B+Z)github.com/zhiylee/ssh-use/internal/rpcpbb\x06proto3"
+	"\aRequest\x12\x12.sshuse.v3.Message\x1a\x12.sshuse.v3.Message\x123\n" +
+	"\tSubmitJob\x12\x12.sshuse.v3.Message\x1a\x12.sshuse.v3.Message\x129\n" +
+	"\bWatchJob\x12\x17.sshuse.v3.WatchRequest\x1a\x12.sshuse.v3.Message0\x01\x12<\n" +
+	"\vWatchEvents\x12\x17.sshuse.v3.WatchRequest\x1a\x12.sshuse.v3.Message0\x01\x126\n" +
+	"\bTransfer\x12\x12.sshuse.v3.Message\x1a\x12.sshuse.v3.Message(\x010\x01B+Z)github.com/zhiylee/ssh-use/internal/rpcpbb\x06proto3"
 
 var (
 	file_internal_rpcpb_gateway_proto_rawDescOnce sync.Once
@@ -1494,48 +1485,48 @@ func file_internal_rpcpb_gateway_proto_rawDescGZIP() []byte {
 
 var file_internal_rpcpb_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_internal_rpcpb_gateway_proto_goTypes = []any{
-	(*WatchRequest)(nil),          // 0: sshuse.v2.WatchRequest
-	(*StringList)(nil),            // 1: sshuse.v2.StringList
-	(*Host)(nil),                  // 2: sshuse.v2.Host
-	(*HostPatch)(nil),             // 3: sshuse.v2.HostPatch
-	(*PolicyDecision)(nil),        // 4: sshuse.v2.PolicyDecision
-	(*CommandRecord)(nil),         // 5: sshuse.v2.CommandRecord
-	(*ConnectionStatus)(nil),      // 6: sshuse.v2.ConnectionStatus
-	(*PolicyRuleView)(nil),        // 7: sshuse.v2.PolicyRuleView
-	(*RuntimeSettings)(nil),       // 8: sshuse.v2.RuntimeSettings
-	(*Message)(nil),               // 9: sshuse.v2.Message
-	nil,                           // 10: sshuse.v2.Message.HostsEntry
+	(*WatchRequest)(nil),          // 0: sshuse.v3.WatchRequest
+	(*StringList)(nil),            // 1: sshuse.v3.StringList
+	(*Host)(nil),                  // 2: sshuse.v3.Host
+	(*HostPatch)(nil),             // 3: sshuse.v3.HostPatch
+	(*PolicyDecision)(nil),        // 4: sshuse.v3.PolicyDecision
+	(*CommandRecord)(nil),         // 5: sshuse.v3.CommandRecord
+	(*ConnectionStatus)(nil),      // 6: sshuse.v3.ConnectionStatus
+	(*PolicyRuleView)(nil),        // 7: sshuse.v3.PolicyRuleView
+	(*RuntimeSettings)(nil),       // 8: sshuse.v3.RuntimeSettings
+	(*Message)(nil),               // 9: sshuse.v3.Message
+	nil,                           // 10: sshuse.v3.Message.HostsEntry
 	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
 }
 var file_internal_rpcpb_gateway_proto_depIdxs = []int32{
-	1,  // 0: sshuse.v2.HostPatch.tags:type_name -> sshuse.v2.StringList
-	11, // 1: sshuse.v2.CommandRecord.created_at:type_name -> google.protobuf.Timestamp
-	11, // 2: sshuse.v2.CommandRecord.started_at:type_name -> google.protobuf.Timestamp
-	11, // 3: sshuse.v2.CommandRecord.finished_at:type_name -> google.protobuf.Timestamp
-	11, // 4: sshuse.v2.CommandRecord.approved_at:type_name -> google.protobuf.Timestamp
-	4,  // 5: sshuse.v2.CommandRecord.policy_decision:type_name -> sshuse.v2.PolicyDecision
-	11, // 6: sshuse.v2.ConnectionStatus.last_used:type_name -> google.protobuf.Timestamp
-	11, // 7: sshuse.v2.ConnectionStatus.connected_at:type_name -> google.protobuf.Timestamp
-	2,  // 8: sshuse.v2.Message.host_config:type_name -> sshuse.v2.Host
-	3,  // 9: sshuse.v2.Message.host_patch:type_name -> sshuse.v2.HostPatch
-	10, // 10: sshuse.v2.Message.hosts:type_name -> sshuse.v2.Message.HostsEntry
-	5,  // 11: sshuse.v2.Message.record:type_name -> sshuse.v2.CommandRecord
-	5,  // 12: sshuse.v2.Message.commands:type_name -> sshuse.v2.CommandRecord
-	6,  // 13: sshuse.v2.Message.connections:type_name -> sshuse.v2.ConnectionStatus
-	7,  // 14: sshuse.v2.Message.policy_rules:type_name -> sshuse.v2.PolicyRuleView
-	4,  // 15: sshuse.v2.Message.policy_decision:type_name -> sshuse.v2.PolicyDecision
-	8,  // 16: sshuse.v2.Message.runtime_settings:type_name -> sshuse.v2.RuntimeSettings
-	2,  // 17: sshuse.v2.Message.HostsEntry.value:type_name -> sshuse.v2.Host
-	9,  // 18: sshuse.v2.Gateway.Request:input_type -> sshuse.v2.Message
-	9,  // 19: sshuse.v2.Gateway.SubmitJob:input_type -> sshuse.v2.Message
-	0,  // 20: sshuse.v2.Gateway.WatchJob:input_type -> sshuse.v2.WatchRequest
-	0,  // 21: sshuse.v2.Gateway.WatchEvents:input_type -> sshuse.v2.WatchRequest
-	9,  // 22: sshuse.v2.Gateway.Transfer:input_type -> sshuse.v2.Message
-	9,  // 23: sshuse.v2.Gateway.Request:output_type -> sshuse.v2.Message
-	9,  // 24: sshuse.v2.Gateway.SubmitJob:output_type -> sshuse.v2.Message
-	9,  // 25: sshuse.v2.Gateway.WatchJob:output_type -> sshuse.v2.Message
-	9,  // 26: sshuse.v2.Gateway.WatchEvents:output_type -> sshuse.v2.Message
-	9,  // 27: sshuse.v2.Gateway.Transfer:output_type -> sshuse.v2.Message
+	1,  // 0: sshuse.v3.HostPatch.tags:type_name -> sshuse.v3.StringList
+	11, // 1: sshuse.v3.CommandRecord.created_at:type_name -> google.protobuf.Timestamp
+	11, // 2: sshuse.v3.CommandRecord.started_at:type_name -> google.protobuf.Timestamp
+	11, // 3: sshuse.v3.CommandRecord.finished_at:type_name -> google.protobuf.Timestamp
+	11, // 4: sshuse.v3.CommandRecord.approved_at:type_name -> google.protobuf.Timestamp
+	4,  // 5: sshuse.v3.CommandRecord.policy_decision:type_name -> sshuse.v3.PolicyDecision
+	11, // 6: sshuse.v3.ConnectionStatus.last_used:type_name -> google.protobuf.Timestamp
+	11, // 7: sshuse.v3.ConnectionStatus.connected_at:type_name -> google.protobuf.Timestamp
+	2,  // 8: sshuse.v3.Message.host_config:type_name -> sshuse.v3.Host
+	3,  // 9: sshuse.v3.Message.host_patch:type_name -> sshuse.v3.HostPatch
+	10, // 10: sshuse.v3.Message.hosts:type_name -> sshuse.v3.Message.HostsEntry
+	5,  // 11: sshuse.v3.Message.record:type_name -> sshuse.v3.CommandRecord
+	5,  // 12: sshuse.v3.Message.commands:type_name -> sshuse.v3.CommandRecord
+	6,  // 13: sshuse.v3.Message.connections:type_name -> sshuse.v3.ConnectionStatus
+	7,  // 14: sshuse.v3.Message.policy_rules:type_name -> sshuse.v3.PolicyRuleView
+	4,  // 15: sshuse.v3.Message.policy_decision:type_name -> sshuse.v3.PolicyDecision
+	8,  // 16: sshuse.v3.Message.runtime_settings:type_name -> sshuse.v3.RuntimeSettings
+	2,  // 17: sshuse.v3.Message.HostsEntry.value:type_name -> sshuse.v3.Host
+	9,  // 18: sshuse.v3.Gateway.Request:input_type -> sshuse.v3.Message
+	9,  // 19: sshuse.v3.Gateway.SubmitJob:input_type -> sshuse.v3.Message
+	0,  // 20: sshuse.v3.Gateway.WatchJob:input_type -> sshuse.v3.WatchRequest
+	0,  // 21: sshuse.v3.Gateway.WatchEvents:input_type -> sshuse.v3.WatchRequest
+	9,  // 22: sshuse.v3.Gateway.Transfer:input_type -> sshuse.v3.Message
+	9,  // 23: sshuse.v3.Gateway.Request:output_type -> sshuse.v3.Message
+	9,  // 24: sshuse.v3.Gateway.SubmitJob:output_type -> sshuse.v3.Message
+	9,  // 25: sshuse.v3.Gateway.WatchJob:output_type -> sshuse.v3.Message
+	9,  // 26: sshuse.v3.Gateway.WatchEvents:output_type -> sshuse.v3.Message
+	9,  // 27: sshuse.v3.Gateway.Transfer:output_type -> sshuse.v3.Message
 	23, // [23:28] is the sub-list for method output_type
 	18, // [18:23] is the sub-list for method input_type
 	18, // [18:18] is the sub-list for extension type_name
